@@ -574,6 +574,12 @@ log_request:
     ld hl,log_put
     cp 'P'
     jr z,.print
+    ld hl,log_patch
+    cp 'R'
+    jr z,.print
+    ld hl,log_delete
+    cp 'D'
+    jr z,.print
     ld hl,log_head
 .print:
     call puts
@@ -583,6 +589,8 @@ log_request:
     jp puts
 log_get: db "GET ",0
 log_put: db "PUT ",0
+log_patch: db "PATCH ",0
+log_delete: db "DELETE ",0
 log_head: db "HEAD ",0
 log_sep: db "  ",0
 puts:
@@ -604,7 +612,7 @@ root equ original+260
 appdir equ root+260
 pathbuf equ appdir+256
 diskpath equ pathbuf+768
-findbuf equ diskpath+256
+findbuf equ diskpath+272
 envbuf equ findbuf+256
 authority equ envbuf+256
 reshead equ authority+264

@@ -14,8 +14,52 @@ path_to_dss:
     ld (basename),de
     ret
 .component:
+    ; diskpath has a 16-byte guard for the final component.
+    push hl,de
+    ex de,hl
+    ld de,diskpath+254
+    or a
+    sbc hl,de
+    pop de,hl
+    jr nc,.bad
     ld (basename),de
     ld (basename8),hl
+    call component_to_dss
+    ret c
+    ld a,(hl)
+    or a
+    jr z,.term
+    ld a,92
+    ld (de),a
+    inc de
+    inc hl
+    jr .component
+.term:
+    ld (de),a
+    ex de,hl
+    ld de,diskpath
+    sbc hl,de
+    jp check_path_length
+.bad:
+    scf
+    ret
+
+; HL=encoded DSS path length, without the root prefix.
+check_path_length:
+    push hl
+    ld hl,root
+    call strlen
+    pop hl
+    add hl,bc
+    ld de,254
+    or a
+    ex de,hl
+    sbc hl,de
+    ret
+
+; Convert exactly one UTF-8 8.3 component. HL stops at slash or NUL.
+; DE stops after the component. Caller provides at least 13 output bytes.
+component_to_dss:
     ld b,8
     ld c,0
 .char:
@@ -57,14 +101,18 @@ path_to_dss:
     call to_oem
     ret c
 .count:
-    inc c
-    ld (de),a
-    inc de
+    push af
     ld a,b
     or a
-    jr z,.bad
+    jr z,.too_long
     dec b
-    jr .limit
+    inc c
+    pop af
+    call emit
+    jr .char
+.too_long:
+    pop af
+    jr .bad
 .dot:
     ld a,c
     or a
@@ -74,42 +122,12 @@ path_to_dss:
     ld c,128
     ld b,3
     ld a,'.'
-    ld (de),a
-    inc de
-.limit:
-    ld a,d
-    cp high (diskpath+255)
-    jr c,.char
-    ld a,e
-    cp low (diskpath+255)
-    jr c,.char
-    jr .bad
+    call emit
+    jr .char
 .boundary:
     ld a,c
     and 127
     jr z,.bad
-    ld a,(hl)
-    or a
-    jr z,.term
-    ld a,92
-    ld (de),a
-    inc de
-    inc hl
-    jr .component
-.term:
-    ld (de),a
-    ex de,hl
-    ld de,diskpath
-    sbc hl,de
-    push hl
-    ld hl,root
-    call strlen
-    pop hl
-    add hl,bc
-    ld de,254
-    or a
-    ex de,hl
-    sbc hl,de
     ret
 to_oem:
     push bc,de,ix

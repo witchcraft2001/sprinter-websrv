@@ -6,6 +6,8 @@ export const err = (s, b) => {
     invalid_name: 'Недопустимое имя',
     read_only: 'Только чтение',
     exists: 'Имя занято',
+    not_found: 'Файл не найден',
+    forbidden: 'Операция запрещена',
     busy: 'Sprinter занят',
     net: 'Сервер недоступен'
   }[b && b.error] || ('Ошибка HTTP ' + s));
@@ -33,11 +35,29 @@ export async function list(path, cursor) {
 
 // ---- планировщик: навигация имеет приоритет над следующим PUT ----
 let navReq, active, H;
+const changes = [];
 
 export const initChannel = h => { H = h; };
 export const busy = () => active;
 export const navPending = () => !!navReq;
 export const requestNav = r => { navReq = r; kick(); };
+
+// Изменения файлов используют тот же канал, что навигация и передачи.
+export const changeFile = (path, name) => new Promise((resolve, reject) => {
+  const q = new URLSearchParams({ path });
+  if (name != null) q.set('name', name);
+  changes.push(async () => {
+    try {
+      const r = await fetch('/api/file?' + q, {
+        method: name == null ? 'DELETE' : 'PATCH',
+        headers: { 'X-Sprinter-Request': '1' }
+      });
+      if (r.status !== 204) throw err(r.status, await r.json().catch(() => 0));
+      resolve();
+    } catch (e) { reject(e); }
+  });
+  kick();
+});
 
 export function kick() {
   if (active || !H) return;
@@ -46,8 +66,9 @@ export function kick() {
     try {
       for (;;) {
         if (navReq) { const r = navReq; navReq = null; await H.nav(r); continue; }
+        if (changes.length) { await changes.shift()(); continue; }
         const j = H.job();
-        if (j) { await H.put(j); continue; }
+        if (j) { await H.transfer(j); continue; }
         if (H.drain && H.drain()) continue;
         break;
       }

@@ -10,7 +10,7 @@
   "scripts": {
     "clean": "node build.mjs clean",
     "build": "node build.mjs",
-    "test": "npm run build && node --test test/build.test.js test/api.test.js",
+    "test": "npm run build && node --test test/build.test.js test/transfer.test.js test/api.test.js",
     "preview": "node test/server.js"
   },
   "devDependencies": {

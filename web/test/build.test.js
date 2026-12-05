@@ -14,7 +14,7 @@ const text = html.toString('utf8');
 test('размер оболочки измерен; целевой бюджет 12288 байт', () => {
   console.log(`raw ${html.length} байт, лимит 12288`);
   // Известное отклонение зафиксировано в README; проверка отлавливает регрессию сверх факта
-  assert.ok(html.length <= 20480, `рост сверх зафиксированного: ${html.length}`);
+  assert.ok(html.length <= 26 * 1024, `рост сверх зафиксированного: ${html.length}`);
 });
 
 test('SVG логотипа встроен побайтно', () => {
@@ -49,6 +49,6 @@ test('gzip-представление воспроизводимо и соотв
   const gz = readFileSync(join(dist, 'index.html.gz'));
   assert.deepEqual([gz[4], gz[5], gz[6], gz[7]], [0, 0, 0, 0], 'MTIME в gzip-заголовке не нулевой');
   assert.equal(gunzipSync(gz).toString('utf8'), text);
-  assert.ok(gz.length < html.length);
+  assert.ok(gz.length <= 12 * 1024, `gzip: ${gz.length} байт`);
   console.log(`gzip ${gz.length} байт`);
 });

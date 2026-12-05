@@ -468,6 +468,89 @@ hexbyte:
     add a,'A'-'9'-1
 .emit:
     jp emit
+serve_delete:
+    call locate_regular
+    jp c,disk_error
+    call key
+    ret c
+    ld hl,(basename)
+    ld c,DSS_DELETE
+    rst DSS
+    jr mutation_result
+
+serve_rename:
+    ld hl,(newnameval)
+    ld a,h
+    or l
+    jp z,err_name
+    call decode_path
+    jp c,err_name
+    ld a,(hl)
+    or a
+    jp nz,err_bad
+    ld hl,pathbuf
+    ld de,newname
+    call component_to_dss
+    jp c,err_name
+    ld a,(hl)
+    or a
+    jp nz,err_name
+    ld (de),a
+    ld hl,newname
+    call strlen
+    ld hl,(basename)
+    ld de,diskpath
+    or a
+    sbc hl,de
+    add hl,bc
+    call check_path_length
+    jp c,err_name
+    call locate_regular
+    jp c,disk_error
+    ld hl,newname
+    call find
+    jp nc,err_exists
+    cp E_FILE_NOT_FOUND
+    jp nz,disk_error
+    call key
+    ret c
+    ld hl,(basename)
+    ld de,newname
+    ld c,#10
+    rst DSS
+mutation_result:
+    jp c,disk_error
+    xor a
+    ld (validcursor),a
+    ld hl,s204
+    ld (laststatus),hl
+    ld hl,empty_response
+    jp sendz
+
+locate_regular:
+    call file_parent
+    ret c
+    ld hl,(basename)
+    call find
+    ret c
+    ld a,(findbuf+32)
+    and FA_DIRECTORY | FA_LABEL
+    jr nz,.missing
+    ld a,(findbuf+32)
+    and FA_READONLY
+    ret z
+    ld a,8                     ; DSS READONLY
+    scf
+    ret
+.missing:
+    ld a,E_FILE_NOT_FOUND
+    scf
+    ret
+
+s204: db "204 No Content",0
+empty_response: db "HTTP/1.1 204 No Content",13,10,"Connection: close",13,10,"Cache-Control: no-store",13,10,"X-Content-Type-Options: nosniff",13,10,13,10,0
+newname: ds 13,0
+
 serve_put:
     call file_parent
     jp c,disk_error

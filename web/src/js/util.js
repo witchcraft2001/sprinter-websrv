@@ -1,4 +1,7 @@
 // Общие помощники DOM, значки и форматирование
+// До этого размера браузер хранит скачивание с индикатором в Blob.
+export const TRACK_DOWNLOAD = 64 * 1024 * 1024;
+
 export const E = {}; // кэш элементов по id
 
 export const el = (t, x, c) => {
@@ -11,7 +14,9 @@ export const el = (t, x, c) => {
 const I = {
   folder: 'M2 6h8l2 3h10v11H2z',
   doc: 'M5 3h9l5 5v13H5z M14 3v6h5 M8 13h8 M8 16h6',
-  down: 'M12 3v13 M7 11l5 5 5-5 M3 16v5h18v-5'
+  down: 'M12 3v13 M7 11l5 5 5-5 M3 16v5h18v-5',
+  edit: 'M4 16 16 4l4 4L8 20H4z M14 6l4 4',
+  trash: 'M3 6h18 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v7 M14 10v7'
 };
 
 export const icon = i => `<svg aria-hidden="true" class="icon ${i}" viewBox="0 0 24 24"><path d="${I[i]}"/></svg>`;

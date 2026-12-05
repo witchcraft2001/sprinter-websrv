@@ -236,6 +236,37 @@ for (const [net, driver] of [['509B','UNET509B.DLL'],['WIFI','UNETESP.DLL']]) {
   const ro = machine(args + ' -ro', [upload('/DENIED', data.subarray(0, 8))], {net,driver});
   assert.equal(ro.exit, 0); assert.equal(decode(ro.replies[0]).json().error, 'read_only');
 }
+const marked = (method, target, headers = []) =>
+  request(method, target, {headers: ['X-Sprinter-Request: 1', ...headers]});
+const newPath = '/DIR/НОВЫЙ.BIN';
+const newName = encodeURIComponent('НОВЫЙ.BIN');
+const rename = (path, name) => marked('PATCH', url(path) + '&name=' + name);
+const changes = machine(args, [
+  upload(p, data.subarray(0, 2345)), request('GET', list('/')),
+  rename(p, newName),
+  replies => request('GET', list('/') + '&cursor=' + decode(replies[1]).json().next),
+  request('GET', url(p)), request('GET', url(newPath)),
+  rename(newPath, '%2FOTHER.BIN'), rename(newPath, 'PART1&name=PART2'),
+  rename('/F0', 'DIR'), rename('/F0', 'F1'), rename('/F0', 'f0'),
+  marked('DELETE', url('/DIR')), marked('DELETE', url('/')),
+  request('DELETE', url(newPath)),
+  marked('DELETE', url(newPath), ['Origin: http://example.org']),
+  marked('DELETE', url(newPath), ['Content-Length: 1']),
+  marked('DELETE', url(newPath), ['Content-Length: 0', 'Origin: http://' + host]),
+  request('GET', url(newPath)), marked('DELETE', url(newPath)),
+  request('GET', url('/F1')),
+]);
+const edits = changes.replies.map(decode);
+assert.deepEqual(edits.map(r => r.status),
+  [201, 200, 204, 409, 404, 200, 400, 400, 409, 409, 409, 404, 404, 403, 403, 400, 204, 404, 404, 200]);
+assert.deepEqual(edits[5].body, data.subarray(0, 2345));
+assert.equal(edits[2].body.length, 0);
+assert.ok(!edits[16].head.includes('Content-Length'));
+assert.deepEqual(edits[19].body, Buffer.from([1]));
+const readonlyChanges = machine(args + ' -ro', [rename('/F0', 'FNEW'), marked('DELETE', url('/F0'))]);
+assert.deepEqual(readonlyChanges.replies.map(reply => decode(reply).json().error), ['read_only', 'read_only']);
+assert.deepEqual(readonlyChanges.files.get('D:\\PUB\\F0'), Buffer.from([0]));
+console.log('PATCH/DELETE: CP866 rename, byte preservation, read-only, destination conflicts and stale cursors passed.');
 const cancel = machine(args, [{data: upload('/CANCEL', data), abort: true}]);
 assert.equal(cancel.exit, 0);
 assert.ok(![...cancel.files.keys()].some(n => /WS....\.TMP|CANCEL$/.test(n)));

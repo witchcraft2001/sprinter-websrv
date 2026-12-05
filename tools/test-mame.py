@@ -20,8 +20,13 @@ boot = Path(os.environ.get("DSS_IMAGE", resources / "IMG/sp_hdd_sys.chd")).resol
 fixture = root / "tools/mame"
 payload = bytes(range(256)) * 5
 name = "/api/file?path=%2FTEST.BIN"
+renamed = "/api/file?path=%2FREADY.BIN"
+remove = "/api/file?path=%2FREMOVE.BIN"
 cases = [("PUT", name, payload), ("GET", "/api/list?path=%2F", b""), ("GET", name, b""),
-         ("HEAD", name, b""), ("PUT", name, b"xyz"), ("GET", "/", b""), ("GET", "/?final", b"")]
+         ("HEAD", name, b""), ("PUT", name, b"xyz"),
+         ("PATCH", name + "&name=READY.BIN", b""), ("GET", name, b""),
+         ("GET", renamed, b""), ("PUT", remove, b"data"), ("DELETE", remove, b""),
+         ("GET", remove, b""), ("GET", "/", b""), ("GET", "/?final", b"")]
 with tempfile.TemporaryDirectory(dir=build, prefix="dss-") as directory:
     work = Path(directory)
     def run(*args, **kwargs):
@@ -32,7 +37,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="dss-") as directory:
     requests = []
     for method, route, body in cases:
         head = f"{method} {route} HTTP/1.1\r\nHost: 127.0.0.1:18082\r\n"
-        if method == "PUT":
+        if method in {"PUT", "PATCH", "DELETE"}:
             head += f"X-Sprinter-Request: 1\r\nContent-Length: {len(body)}\r\n"
         if route == "/":
             head += "Accept-Encoding: gzip\r\n"
@@ -54,15 +59,15 @@ with tempfile.TemporaryDirectory(dir=build, prefix="dss-") as directory:
         "-autoboot_script", fixture / "boot.lua", "-seconds_to_run", "230",
         env=dict(os.environ, SDL_VIDEODRIVER="dummy"), timeout=180)
     capture = run("mtype", "-i", img, "::/REPLIES.BIN", capture_output=True).stdout
-    expected = [201, 200, 200, 200, 409, 200, 404]
+    expected = [201, 200, 200, 200, 409, 204, 404, 200, 201, 204, 404, 200, 404]
     for (method, route, _), status in zip(cases, expected):
         head, capture = capture.split(b"\r\n\r\n", 1)
         assert int(head.split()[1]) == status, head
-        size = int(re.search(br"Content-Length: (\d+)", head)[1])
+        size = 0 if status == 204 else int(re.search(br"Content-Length: (\d+)", head)[1])
         count = 0 if method == "HEAD" else size
         body, capture = capture[:count], capture[count:]
         assert len(body) == count
-        if method == "GET" and route == name:
+        if method == "GET" and status == 200 and route in (name, renamed):
             assert body == payload
         elif route.startswith("/api/list"):
             item, = json.loads(body)["entries"]
@@ -71,5 +76,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="dss-") as directory:
             asset = re.search(r'uiname: db "(.*?)"', (build / "ui.inc").read_text())[1]
             assert gzip.decompress(body) == (build / asset).read_bytes()
     assert not capture
-    assert run("mtype", "-i", img, "::/PUB/TEST.BIN", capture_output=True).stdout == payload
-    print("MAME / Estex DSS: all seven HTTP responses and the published FAT file verified.")
+    assert run("mtype", "-i", img, "::/PUB/READY.BIN", capture_output=True).stdout == payload
+    entries = run("mdir", "-b", "-i", img, "::/PUB", capture_output=True).stdout.splitlines()
+    assert entries == [b"::/PUB/READY.BIN"], entries
+    print("MAME / Estex DSS: 13 HTTP responses and the actual FAT rename/delete verified.")

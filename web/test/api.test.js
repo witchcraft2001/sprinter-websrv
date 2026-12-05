@@ -180,3 +180,26 @@ test('журнал стенда фиксирует запросы', async () => 
   const log = await r.json();
   assert.ok(log.some(e => e.path && e.path.startsWith('/api/list') && e.status === 200));
 });
+
+test('переименование и удаление обычного файла', async () => {
+  const src = '/EMPTY/OLD.BIN';
+  const dest = '/EMPTY/НОВЫЙ.BIN';
+  const data = Buffer.from([0, 1, 255, 42]);
+  const endpoint = path => base + '/api/file?' + new URLSearchParams({ path });
+  const change = (method, path, name, headers = {}) => {
+    const q = new URLSearchParams({ path });
+    if (name != null) q.set('name', name);
+    return fetch(base + '/api/file?' + q, {
+      method, headers: { 'X-Sprinter-Request': '1', ...headers }
+    });
+  };
+  assert.equal((await put(src, data)).status, 201);
+  assert.equal((await change('PATCH', src, '../NEW.BIN')).status, 400);
+  assert.equal((await change('PATCH', src, 'НОВЫЙ.BIN')).status, 204);
+  assert.equal((await fetch(endpoint(src))).status, 404);
+  assert.deepEqual(Buffer.from(await (await fetch(endpoint(dest))).arrayBuffer()), data);
+  assert.equal((await change('DELETE', dest, null, { Origin: 'http://example.org' })).status, 403);
+  assert.equal((await change('DELETE', '/EMPTY')).status, 404);
+  assert.equal((await change('DELETE', dest)).status, 204);
+  assert.equal((await fetch(endpoint(dest))).status, 404);
+});

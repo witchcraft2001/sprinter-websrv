@@ -1,5 +1,5 @@
 // Локальный HTTP-стенд WEBSRV для шаблона файлового навигатора.
-// Отдаёт собранный dist/index.html и реализует контракт /api/list, /api/file (GET/HEAD/PUT).
+// Отдаёт собранный dist/index.html и реализует контракт /api/list, /api/file (GET/HEAD/PUT/PATCH/DELETE).
 // Тестовые настройки (задержки, ошибки, read-only) — только через маршруты /__test/*.
 import http from 'node:http';
 import { readFileSync, existsSync } from 'node:fs';
@@ -78,7 +78,7 @@ const cp = new Map();
     if (!cp.has(ch)) cp.set(ch, i);
   }
 }
-const BADCH = '\\/:*?"<>|';
+const BADCH = ' \\/:*?"<>|+,;=[]';
 
 function nameOk(s) {
   let n = 0, dot = 0, ext = 0;
@@ -169,10 +169,13 @@ function handleFileGet(req, res, q) {
   res.end(buf);
 }
 
+function mutationAllowed(req) {
+  const { origin, host } = req.headers;
+  return req.headers['x-sprinter-request'] === '1' && (!origin || origin === 'http://' + host);
+}
+
 function handlePut(req, res, q) {
-  if (req.headers['x-sprinter-request'] !== '1') {
-    return fail(res, 403, 'forbidden', 'Запрос не от приложения');
-  }
+  if (!mutationAllowed(req)) return fail(res, 403, 'forbidden', 'Запрос не от приложения');
   const path = q.get('path');
   if (!path || !path.startsWith('/')) return fail(res, 400, 'invalid_path', 'Недопустимый путь');
   const at = path.lastIndexOf('/');
@@ -215,6 +218,43 @@ function handlePut(req, res, q) {
     if (config.delayPutResponse) await sleep(config.delayPutResponse); // файл сохранён, ответ ещё не ушёл
     json(res, 201, { path: join2(dp, canon), size: n });
   });
+}
+
+function handleChange(req, res, q) {
+  if (!mutationAllowed(req)) return fail(res, 403, 'forbidden', 'Запрос не от приложения');
+  const path = q.get('path') || '';
+  if (!path.startsWith('/')) return fail(res, 400, 'invalid_path', 'Недопустимый путь');
+  const at = path.lastIndexOf('/');
+  const parent = path.slice(0, at) || '/';
+  const dir = dirs.get(parent);
+  if (!dir) return fail(res, 404, 'not_found', 'Файл не найден');
+  if (config.readOnly || !dir.writable) return fail(res, 403, 'read_only', 'Только чтение');
+  if (req.headers['expect']) return fail(res, 417, 'expectation_failed', 'Тело запроса не требуется');
+  if (req.headers['transfer-encoding'] || Number(req.headers['content-length'] || 0)) {
+    return fail(res, 400, 'bad_request', 'Тело запроса не требуется');
+  }
+  const rename = req.method === 'PATCH';
+  if ([...q.keys()].join(',') !== (rename ? 'path,name' : 'path')) {
+    return fail(res, 400, 'bad_request', 'Некорректные параметры');
+  }
+  const index = dir.entries.findIndex(e => e.kind === 'file' && e.name === path.slice(at + 1).toUpperCase());
+  if (index < 0) return fail(res, 404, 'not_found', 'Файл не найден');
+  const entry = dir.entries[index];
+  const oldKey = join2(parent, entry.name);
+  if (rename) {
+    const name = q.get('name');
+    if (!nameOk(name)) return fail(res, 400, 'invalid_name', 'Имя не соответствует 8.3/CP866');
+    const upper = name.toUpperCase();
+    if (dir.entries.some(e => e.name.toUpperCase() === upper)) return fail(res, 409, 'exists', 'Имя занято');
+    entry.name = upper;
+    files.set(join2(parent, upper), files.get(oldKey));
+  } else {
+    dir.entries.splice(index, 1);
+  }
+  files.delete(oldKey);
+  dir.gen++;
+  res.writeHead(204, { 'Cache-Control': 'no-store' });
+  res.end();
 }
 
 // ---------- оболочка ----------
@@ -289,7 +329,8 @@ async function route(req, res) {
   if (p === '/api/file') {
     if (req.method === 'GET' || req.method === 'HEAD') return handleFileGet(req, res, u.searchParams);
     if (req.method === 'PUT') return handlePut(req, res, u.searchParams);
-    return fail(res, 405, 'method', 'Метод не поддерживается', { Allow: 'GET, HEAD, PUT' });
+    if (req.method === 'PATCH' || req.method === 'DELETE') return handleChange(req, res, u.searchParams);
+    return fail(res, 405, 'method', 'Метод не поддерживается', { Allow: 'GET, HEAD, PUT, PATCH, DELETE' });
   }
   fail(res, 404, 'not_found', 'Не найдено');
 }

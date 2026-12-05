@@ -1,5 +1,5 @@
 // Навигация: hash-маршрут, список каталога, крошки, дерево, фильтр, пагинация
-import { E, icon, kb, fdate, join, say, esc, title } from './util.js';
+import { E, icon, kb, fdate, join, say, esc, title, TRACK_DOWNLOAD } from './util.js';
 import * as api from './api.js';
 
 let cur;              // подтверждённый сервером каталог {path, writable, entries, next}
@@ -14,9 +14,9 @@ export const curDir = () => cur;
 export const uploadTarget = () => cur && cur.writable && !pend && !api.navPending() ? cur.path : null;
 export const noteDirty = p => dirty.add(p);
 
-// После группы PUT: один раз обновить видимый изменённый каталог
+// После группы операций обновить видимый изменённый каталог один раз
 export const drainDirty = () => {
-  if (cur && dirty.delete(cur.path)) { api.requestNav({ gen }); return 1; }
+  if (cur && dirty.delete(cur.path)) { api.requestNav({ path: cur.path, gen }); return 1; }
   dirty.clear();
   return 0;
 };
@@ -197,10 +197,23 @@ export const rows = () => {
       + '<td class=type>' + (dir ? 'Каталог' : t || 'Файл')
       + '<td>' + (dir ? '—' : kb(e.size))
       + '<td class=date>' + fdate(e.mtime)
-      + '<td class=action>' + (dir ? '' : '<a class=dl href="/api/file?' + new URLSearchParams({ path })
-        + '" download="' + esc(e.name) + '" aria-label="Скачать ' + esc(e.name) + '">' + icon('down') + '<span>Скачать</span></a>');
+      + '<td class=action>' + (dir ? '' : actions(e, path));
   }
   if (!n) h = W + '">' + (f ? 'Совпадений нет' : 'Каталог пуст');
   if (moreErr) h += W + 'err">Продолжение списка не загружено. <button data-r="m">Повторить</button>';
   E.b.innerHTML = h;
 };
+
+const fileButton = (action, label, name, glyph) =>
+  '<button type=button class=dl data-file="' + action + '" data-name="' + esc(name)
+  + '" title="' + label + '" aria-label="' + label + ' ' + esc(name) + '">' + icon(glyph) + '</button>';
+
+function actions(e, path) {
+  const get = e.size > TRACK_DOWNLOAD
+    ? '<a class=dl href="/api/file?' + new URLSearchParams({ path })
+      + '" download="' + esc(e.name) + '" aria-label="Скачать ' + esc(e.name) + '" title="Скачать через браузер">' + icon('down') + '</a>'
+    : fileButton('get', 'Скачать', e.name, 'down');
+  return '<div class=file-actions>' + get + (cur.writable
+    ? fileButton('rename', 'Переименовать', e.name, 'edit') + fileButton('delete', 'Удалить', e.name, 'trash')
+    : '') + '</div>';
+}

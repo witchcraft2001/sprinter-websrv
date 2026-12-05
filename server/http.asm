@@ -318,9 +318,11 @@ dispatch:
     ld hl,slash
     call log_request
     ld a,(method)
-    cp 'P'
-    jp z,err_method
-    jp serve_ui
+    cp 'G'
+    jp z,serve_ui
+    cp 'H'
+    jp z,serve_ui
+    jp err_method
 .api:
     ld de,(target)
     ld hl,listurl
@@ -343,10 +345,19 @@ dispatch:
     ld a,(hl)
     or a
     jr z,.validated
+    ex de,hl
     ld a,(islist)
     or a
-    jp z,err_bad
-    ex de,hl
+    jr nz,.cursor
+    ld a,(method)
+    cp 'R'
+    jp nz,err_bad
+    ld hl,qname
+    call iprefix
+    jp c,err_bad
+    ld (newnameval),de
+    jr .validated
+.cursor:
     ld hl,qcursor
     call iprefix
     jp c,err_bad
@@ -370,8 +381,10 @@ dispatch:
     jp serve_list
 .file:
     ld a,(method)
-    cp 'P'
-    jp nz,serve_file
+    cp 'G'
+    jp z,serve_file
+    cp 'H'
+    jp z,serve_file
     ld a,(readonly)
     or a
     jp nz,err_ro
@@ -393,6 +406,29 @@ dispatch:
     call samei
     jp nz,err_forbidden
 .marked:
+    ld a,(method)
+    cp 'P'
+    jr z,.upload
+    ld hl,(expectval)
+    ld a,h
+    or l
+    jp nz,err_expect
+    ld hl,(length32)
+    ld de,(length32+2)
+    ld a,h
+    or l
+    or d
+    or e
+    jp nz,err_bad
+    ld hl,(available)
+    ld a,h
+    or l
+    jp nz,err_bad
+    ld a,(method)
+    cp 'D'
+    jp z,serve_delete
+    jp serve_rename
+.upload:
     ld hl,(clval)
     ld a,h
     or l
@@ -579,6 +615,7 @@ expectval: dw 0
 encodingval: dw 0
 etagval: dw 0
 reqcursor: dw 0
+newnameval: dw 0
 extra: dw 0
 length32: dd 0
 fields_end:
@@ -588,7 +625,7 @@ hvalue: dw 0
 islist: db 0
 head_end: dw 0
 declared: dd 0
-methods: db "GGET HHEAD PPUT ",0
+methods: db "GGET HHEAD PPUT RPATCH DDELETE ",0
 version: db "HTTP/1.1",0
 headnames: dw n_host,hostval,n_cl,clval,n_mark,markval,n_origin,originval,n_te,teval,n_expect,expectval,n_etag,etagval,n_encoding,encodingval,0
 n_host: db "host",0
@@ -602,6 +639,7 @@ n_etag: db "if-none-match",0
 slash: db "/",0
 listurl: db "/api/list?",0
 fileurl: db "/api/file?",0
+qname: db "&name=",0
 qpath: db "path=",0
 qcursor: db "&cursor=",0
 one: db "1",0
@@ -612,7 +650,7 @@ http11: db "HTTP/1.1 ",0
 ctype: db 13,10,"Content-Type: ",0
 cltext: db 13,10,"Content-Length: ",0
 ending: db 13,10,"Connection: close",13,10,"X-Content-Type-Options: nosniff",13,10,0
-allow: db "Cache-Control: no-store",13,10,"Allow: GET, HEAD, PUT",13,10,0
+allow: db "Cache-Control: no-store",13,10,"Allow: GET, HEAD, PUT, PATCH, DELETE",13,10,0
 no_store: db "Cache-Control: no-store",13,10,0
 crlf: db 13,10,0
 json: db "application/json",0

@@ -1,0 +1,733 @@
+    include "paths.asm"
+find:
+    ld de,findbuf
+    ld a,#37
+    ld bc,DSS_FIND_FIRST
+    rst DSS
+    ret
+
+; DSS owns the directory enumeration position. Reopen on continuation and
+; skip exactly the number of eligible entries already returned.
+serve_list:
+    ld hl,diskpath
+    call setcwd
+    jp c,disk_error
+    ld hl,(reqcursor)
+    ld a,h
+    or l
+    ld hl,0
+    jr z,.position
+    ld a,(validcursor)
+    or a
+    jp z,err_stale
+    ld hl,(reqcursor)
+    ld de,cursortext
+    call samei
+    jp nz,err_stale
+    ld hl,diskpath
+    ld de,cursorpath
+    call samei
+    jp nz,err_stale
+    ld hl,(cursoroffset)
+.position:
+    ld (skip),hl
+    xor a
+    ld (nentries),a
+    ld de,listing
+    ld hl,jpath
+    call append
+    ld hl,pathbuf
+    call append
+    ld hl,jwrite
+    call append
+    ld hl,jtrue
+    ld a,(readonly)
+    or a
+    jr z,.access
+    ld hl,jfalse
+.access:
+    call append
+    ld hl,jentries
+    call append
+    ld (outptr),de
+    ld hl,mask
+    call find
+.loop:
+    jr c,.end
+    call key
+    ret c
+    ld a,(findbuf+32)
+    and FA_LABEL
+    jr nz,.next
+    ld a,(findbuf+33)
+    cp '.'
+    jr z,.next
+    ld hl,(skip)
+    ld a,h
+    or l
+    jr z,.entry
+    dec hl
+    ld (skip),hl
+    jr .next
+.entry:
+    ld a,(nentries)
+    cp 32
+    jr z,.more
+    ld de,(outptr)
+    or a
+    jr z,.first
+    ld a,','
+    call emit
+.first:
+    call append_entry
+    ld (outptr),de
+    ld hl,nentries
+    inc (hl)
+.next:
+    ld de,findbuf
+    ld bc,DSS_FIND_NEXT
+    rst DSS
+    jr .loop
+.end:
+    cp E_FILE_NOT_FOUND
+    jp nz,disk_error
+    ld de,(outptr)
+    ld hl,jnext
+    call append
+    ld hl,jnull
+    call append
+    jr .finish
+.more:
+    ld hl,(reqcursor)
+    ld a,h
+    or l
+    ld hl,0
+    jr z,.advance
+    ld hl,(cursoroffset)
+.advance:
+    ld bc,32
+    add hl,bc
+    jp c,err_io
+    ld (cursoroffset),hl
+    ld hl,diskpath
+    ld de,cursorpath
+    call copyz
+    ld hl,(serial)
+    ld de,(serial+2)
+    inc hl
+    ld a,h
+    or l
+    jr nz,.token
+    inc de
+.token:
+    ld (serial),hl
+    ld (serial+2),de
+    call decimal
+    ld de,cursortext
+    call copyz
+    ld a,1
+    ld (validcursor),a
+    ld de,(outptr)
+    ld hl,jnext
+    call append
+    ld a,34
+    call emit
+    ld hl,cursortext
+    call append
+    ld a,34
+    call emit
+.finish:
+    ld hl,jend
+    call copyz
+    ld hl,s200
+    jp json_reply
+append_entry:
+    ld hl,jname
+    call append
+    ld hl,findbuf+33
+.name:
+    ld a,(hl)
+    inc hl
+    or a
+    jr z,.kind
+    cp 34
+    jr z,.escape
+    cp 92
+    jr nz,.encode
+.escape:
+    push af
+    ld a,92
+    call emit
+    pop af
+.encode:
+    call append_oem
+    jr .name
+.kind:
+    ld a,(findbuf+32)
+    and FA_DIRECTORY
+    ld hl,jdir
+    jr nz,.info
+    ld hl,jfile
+    call append
+    push de
+    ld hl,(findbuf+28)
+    ld de,(findbuf+30)
+    call decimal
+    pop de
+.info:
+    call append
+    ld hl,jtime
+    call append
+    call fat_time
+    ld a,'}'
+    jp emit
+fat_time:
+    ld hl,(findbuf+24)
+    ld a,h
+    or l
+    ld hl,jnull
+    jp z,append
+    ld a,34
+    call emit
+    push de
+    ld a,(findbuf+25)
+    srl a
+    ld h,0
+    ld l,a
+    ld de,1980
+    add hl,de
+    ld de,0
+    call decimal
+    pop de
+    call append
+    ld a,'-'
+    call emit
+    ld hl,(findbuf+24)
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld a,h
+    and 15
+    call two_digits
+    ld a,'-'
+    call emit
+    ld a,(findbuf+24)
+    and 31
+    call two_digits
+    ld a,'T'
+    call emit
+    ld a,(findbuf+23)
+    rrca
+    rrca
+    rrca
+    and 31
+    call two_digits
+    ld a,':'
+    call emit
+    ld hl,(findbuf+22)
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld a,h
+    and 63
+    call two_digits
+    ld a,':'
+    call emit
+    ld a,(findbuf+22)
+    and 31
+    add a,a
+    call two_digits
+    ld a,34
+    jp emit
+two_digits:
+    ld b,'0'
+.loop:
+    cp 10
+    jr c,.write
+    sub 10
+    inc b
+    jr .loop
+.write:
+    add a,'0'
+    ex af,af'
+    ld a,b
+    call emit
+    ex af,af'
+    jp emit
+
+serve_file:
+    call file_parent
+    jp c,disk_error
+    ld de,dispbuf
+    ld hl,attachment
+    call append
+    ld hl,(basename)
+.ascii:
+    ld a,(hl)
+    inc hl
+    or a
+    jr z,.extended
+    bit 7,a
+    jr z,.literal
+    ld a,'_'
+.literal:
+    call emit
+    jr .ascii
+.extended:
+    ld hl,filename8
+    call append
+    ld hl,(basename8)
+.percent:
+    ld a,(hl)
+    inc hl
+    or a
+    jr z,.ready
+    ld c,a
+    ld a,'%'
+    call emit
+    ld a,c
+    call hexbyte
+    jr .percent
+.ready:
+    ld hl,crlf
+    call copyz
+    ld hl,dispbuf
+    ld (extra),hl
+    ld hl,0
+    ld (currenttag),hl
+    ld hl,octets
+    ld (mime),hl
+    ld hl,(basename)
+    jr download
+serve_ui:
+    ld hl,appdir
+    call setcwd
+    jp c,disk_error
+    ld hl,htmltype
+    ld (mime),hl
+    ld hl,uiheaders
+    ld (extra),hl
+    ld hl,uitag
+    ld (currenttag),hl
+    call accepts_gzip
+    ld hl,uiname
+    jr nc,download
+    ld hl,gztag
+    ld (currenttag),hl
+    ld hl,gzheaders
+    ld (extra),hl
+    ld hl,gzname
+download:
+    push hl
+    call find
+    pop hl
+    jp c,disk_error
+    ld a,(findbuf+32)
+    and FA_DIRECTORY | FA_LABEL
+    jp nz,err_missing
+    ld a,FM_READ
+    ld c,DSS_OPEN_FILE
+    rst DSS
+    jp c,disk_error
+    call remember_open
+    ld hl,findbuf+28
+    ld de,declared
+    ld bc,4
+    ldir
+    ld hl,declared
+    call set_remaining
+    ld de,(currenttag)
+    ld a,d
+    or e
+    jr z,.headers
+    ld hl,(etagval)
+    ld a,h
+    or l
+    jr z,.headers
+    call samei
+    jr nz,.headers
+    ld hl,s304
+    ld de,(mime)
+    jp response               ; 304 may report length of the 200 representation
+.headers:
+    ld hl,s200
+    ld de,(mime)
+    call response
+    ret c
+    ld a,(method)
+    cp 'H'
+    ret z
+.block:
+    ld hl,(remaining+2)
+    ld a,h
+    or l
+    ld de,quantum
+    jr nz,.read
+    ld hl,(remaining)
+    ld a,h
+    or l
+    ret z
+    or a
+    sbc hl,de
+    jr nc,.read
+    ld de,(remaining)
+.read:
+    ld hl,tx
+    ld a,(fh)
+    ld c,DSS_READ_FILE
+    rst DSS
+    ret c
+    ld a,d
+    or e
+    ret z
+    push de
+    call consume
+    pop bc
+    ret c
+    call send_tx
+    ret c
+    jr .block
+; Select an explicitly accepted gzip coding. An absent token, q=0 or
+; an unrecognised parameter falls back to the identity representation.
+accepts_gzip:
+    ld de,(encodingval)
+    ld a,d
+    or e
+    ret z
+.token:
+    call .space
+    ld hl,gzip_token
+    call iprefix
+    jr c,.skip
+    call .space
+    or a
+    jr z,.yes
+    cp ','
+    jr z,.yes
+    cp ';'
+    jr nz,.skip
+    inc de
+    call .space
+    ld hl,qweight
+    call iprefix
+    jr c,.skip
+    ld a,(de)
+    cp '1'
+    jr z,.yes
+    cp '0'
+    jr nz,.skip
+    inc de
+    ld a,(de)
+    cp '.'
+    jr nz,.skip
+.fraction:
+    inc de
+    ld a,(de)
+    cp '0'
+    jr z,.fraction
+    cp '1'
+    jr c,.skip
+    cp '9'+1
+    jr c,.yes
+.skip:
+    ld a,(de)
+    or a
+    ret z
+    inc de
+    cp ','
+    jr nz,.skip
+    jr .token
+.space:
+    ld a,(de)
+    cp ' '
+    jr z,.advance
+    cp 9
+    ret nz
+.advance:
+    inc de
+    jr .space
+.yes:
+    scf
+    ret
+gzip_token: db "gzip",0
+qweight: db "q=",0
+currenttag: dw 0
+hexbyte:
+    push af
+    rrca
+    rrca
+    rrca
+    rrca
+    call .digit
+    pop af
+.digit:
+    and 15
+    add a,'0'
+    cp '9'+1
+    jr c,.emit
+    add a,'A'-'9'-1
+.emit:
+    jp emit
+serve_put:
+    call file_parent
+    jp c,disk_error
+    ld hl,(basename)
+    call find
+    jp nc,err_exists
+    cp E_FILE_NOT_FOUND
+    jp nz,disk_error
+    ld b,0                     ; 256 CREATE.NEW attempts, never truncate
+.try:
+    push bc
+    ld hl,(tempseq)
+    inc hl
+    ld (tempseq),hl
+    ld de,tempname+2
+    ld a,h
+    call hexbyte
+    ld a,l
+    call hexbyte
+    ld hl,tempname
+    ld de,(basename)
+    call samei
+    jr z,.again
+    ld hl,tempname
+    ld a,FA_ARCHIVE
+    ld c,DSS_CREATE_FILE
+    rst DSS
+    jr nc,.created
+    cp E_FILE_EXISTS
+    jr z,.again
+    cp 15
+    jr z,.again
+    pop bc
+    jp disk_error
+.again:
+    pop bc
+    djnz .try
+    jp err_space
+.created:
+    pop bc
+    call remember_open
+    ld a,1
+    ld (temp_owned),a
+    ld hl,length32
+    call set_remaining
+    ld hl,(expectval)
+    ld a,h
+    or l
+    jr z,.start
+    ld hl,continue100
+    call sendz
+    ret c
+.start:
+    call clock_start
+    ld hl,0
+    ld (bodypolls),hl
+.body:
+    call key
+    ret c
+    ld de,(available)
+    ld a,d
+    or e
+    jr nz,.write
+    ld hl,(remaining)
+    ld de,(remaining+2)
+    ld a,h
+    or l
+    or d
+    or e
+    jr z,.verify
+    ld hl,(bodypolls)
+    inc hl
+    ld (bodypolls),hl
+    ld a,h
+    cp 3
+    jp nc,err_timeout
+    call elapsed
+    cp 30
+    jp nc,err_timeout
+    call refill
+    ret c
+    jr .body
+.write:
+    push de
+    call consume
+    pop de
+    jp c,err_bad
+    ld hl,(readptr)
+    ld a,(fh)
+    ld c,DSS_WRITE
+    rst DSS
+    jp c,disk_error
+    ld hl,0
+    ld (available),hl
+    ld (bodypolls),hl
+    call clock_start
+    jr .body
+.verify:
+    call close_file
+    jp c,disk_error
+    ld hl,tempname
+    call find
+    jp c,disk_error
+    ld hl,findbuf+28
+    ld de,length32
+    ld b,4
+.compare:
+    ld a,(de)
+    cp (hl)
+    jp nz,err_io
+    inc hl
+    inc de
+    djnz .compare
+    call key
+    ret c
+    ld hl,tempname
+    ld de,(basename)
+    ld c,#10
+    rst DSS
+    jp c,disk_error
+    xor a
+    ld (temp_owned),a
+    ld (validcursor),a
+    ld de,listing
+    ld hl,jpath
+    call append
+    ld hl,pathbuf
+    call append
+    ld hl,jsize
+    call append
+    push de
+    ld hl,(length32)
+    ld de,(length32+2)
+    call decimal
+    pop de
+    call append
+    ld hl,jend
+    call copyz
+    ld hl,s201
+    jp json_reply
+set_remaining:
+    ld de,remaining
+    ld bc,4
+    ldir
+    ret
+consume:
+    ld hl,(remaining)
+    or a
+    sbc hl,de
+    ld (remaining),hl
+    ld hl,(remaining+2)
+    ld de,0
+    sbc hl,de
+    ld (remaining+2),hl
+    ret
+remember_open:
+    ld (fh),a
+    ld a,1
+    ld (opened),a
+    ret
+close_file:
+    ld a,(opened)
+    or a
+    ret z
+    xor a
+    ld (opened),a
+    ld a,(fh)
+    ld c,DSS_CLOSE_FILE
+    rst DSS
+    ret
+cleanup_file:
+    call close_file
+    call c,log_cleanup
+    ld a,(temp_owned)
+    or a
+    ret z
+    ld hl,tempname
+    ld c,DSS_DELETE
+    rst DSS
+    call c,log_cleanup
+    xor a
+    ld (temp_owned),a
+    ret
+log_cleanup:
+    ld hl,cleanup_warning
+    jp puts
+disk_error:
+    push af
+    ld hl,diskmsg
+    call puts
+    pop af
+    push af
+    ld de,dispbuf
+    call hexbyte
+    ld hl,crlf
+    call copyz
+    ld hl,dispbuf
+    call puts
+    ld hl,no_store
+    ld (extra),hl
+    pop af
+    cp #10
+    jp z,err_name
+    cp #13
+    jp z,err_forbidden
+    cp 3
+    jp z,err_missing
+    cp 4
+    jp z,err_missing
+    cp 7
+    jp z,err_exists
+    cp 15
+    jp z,err_exists
+    cp 9
+    jp z,err_space
+    cp 10
+    jp z,err_space
+    cp 8
+    jp z,err_ro
+    cp #18
+    jp z,err_ro
+    jp err_io
+
+mask: db "*.*",0
+jpath: db '{"path":"',0
+jwrite: db '","writable":',0
+jtrue: db 'true',0
+jfalse: db 'false',0
+jentries: db ',"entries":[',0
+jname: db '{"name":"',0
+jdir: db '","kind":"dir","size":null',0
+jfile: db '","kind":"file","size":',0
+jtime: db ',"mtime":',0
+jsize: db '","size":',0
+jnext: db '],"next":',0
+jnull: db 'null',0
+jend: db '}',0
+octets: db "application/octet-stream",0
+htmltype: db "text/html; charset=utf-8",0
+attachment: db 'Content-Disposition: attachment; filename="',0
+filename8: db 34,"; filename*=UTF-8''",0
+s304: db "304 Not Modified",0
+    include "ui.inc"
+cleanup_warning: db "DSS cleanup failed",13,10,0
+diskmsg: db "DSS file error #",0
+bodypolls: dw 0
+remaining: dd 0
+mime: dw 0
+fh: db 0
+opened: db 0
+temp_owned: db 0
+tempseq: dw 0
+tempname: db "WS0000.TMP",0
+serial: dd 0
+skip: dw 0
+validcursor: db 0
+cursoroffset: dw 0
+cursortext: ds 11,0
+nentries: db 0
+outptr: dw 0
+cursorpath equ reshead+1024
+dispbuf equ cursorpath+256
+    assert dispbuf+240 < #8000

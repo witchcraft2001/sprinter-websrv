@@ -1,0 +1,661 @@
+; SprinterWebSrv. Resident code, stack and network buffers in WIN2.
+; WIN1 is our scratch page except while libman temporarily maps the DLL.
+    device NOSLOT64K
+    include "dss.inc"
+    include "unet.inc"
+    org #8080
+    db "EXE",1
+    dw 128,0,0,0,0,0,start,start,#bff0
+    ds 106,0
+    org #8100
+start:
+    ld sp,#bff0
+    ld hl,cmd
+    ld b,(ix+0)
+    inc ix
+    push ix
+    pop de
+    ex de,hl
+    ld c,b
+    ld b,0
+    ld a,c
+    or a
+    jr z,.copied
+    ldir
+.copied:
+    xor a
+    ld (de),a
+    call parse_cli
+    jp c,usage
+    in a,(#a2)
+    ld (oldpage),a
+    ld bc,#013d
+    rst DSS
+    jp c,memfail
+    ld (blockid),a
+    ld bc,#0039
+    rst DSS
+    jp c,free_fail
+    ld hl,original
+    call getcwd
+    jp c,fail
+    ld hl,(rootopt)
+    call setcwd
+    jp c,root_fail
+    ld hl,root
+    call getcwd
+    jp c,root_fail
+    ld hl,appdir
+    ld bc,#0147
+    rst DSS
+    jp c,restore_fail
+    ld hl,appdir
+    call setcwd
+    jp c,restore_fail
+    ld hl,stage_profile
+    ld (stage),hl
+    ld hl,env_net
+    ld de,envbuf
+    call getenv
+    jp z,network_fail
+    ld hl,adapters
+.select:
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    inc hl
+    ld a,d
+    or e
+    jp z,network_fail
+    push hl
+    ld hl,envbuf
+    call samei
+    pop hl
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    inc hl
+    jr nz,.select
+    ld hl,(netopt)
+    ld a,h
+    or l
+    jr z,.selected
+    push de
+    inc de
+    inc de
+    inc de
+    inc de                    ; compare tag against prefix of filename
+    call iprefix
+    ld a,(de)
+    pop de
+    jp c,network_fail
+    cp '.'
+    jp nz,network_fail
+.selected:
+    ld hl,stage_load
+    ld (stage),hl
+    ex de,hl
+    ld (driver),hl
+    ld a,1
+    call LIBMAN.l_load
+    jp c,network_fail
+    ld (handle),hl
+    ld hl,stage_caps
+    ld (stage),hl
+    ld b,UNET_FN_GETCAPS
+    call net
+    jp nz,unload_fail
+    ld a,ixh
+    cp HIGH UNET_ABI_VERSION
+    jp nz,unload_fail
+    ld a,e
+    and UNET_CAP_TCP | UNET_CAP_LISTEN
+    cp UNET_CAP_TCP | UNET_CAP_LISTEN
+    jp nz,unload_fail
+    ld a,d
+    and 2
+    ld (sliced),a
+    ld hl,stage_init
+    ld (stage),hl
+    ld b,UNET_FN_NETINIT
+    call net
+    jp nz,unload_fail
+    ld a,(sliced)
+    or a
+    jr z,.ip
+    ld a,UNET_OPT_SENDSLICE
+    ld de,60
+    ld b,UNET_FN_SETOPT
+    call net
+    jp nz,done_fail
+.ip:
+    ld hl,stage_ip
+    ld (stage),hl
+    ld hl,env_ip
+    ld de,envbuf
+    call getenv
+    jp z,done_fail
+    ld hl,envbuf
+    ld de,authority
+    call copyz
+    dec de
+    ld hl,(port)
+    ld a,h
+    or a
+    jr nz,.port
+    ld a,l
+    cp 80
+    jr z,.ready
+.port:
+    ld a,':'
+    ld (de),a
+    inc de
+    push de
+    ld de,0
+    call decimal
+    pop de
+    call copyz
+.ready:
+    ld hl,stage_listen
+    ld (stage),hl
+    xor a
+    ld de,(port)
+    ld b,UNET_FN_LISTEN
+    call net
+    jp nz,done_fail
+    ld hl,(driver)
+    call puts
+    ld hl,banner
+    call puts
+    ld hl,authority
+    call puts
+    ld hl,msgroot
+    call puts
+    ld hl,root
+    call puts
+    ld hl,msgrw
+    ld a,(readonly)
+    or a
+    jr z,.mode
+    ld hl,msgro
+.mode:
+    call puts
+    ld hl,quitmsg
+    call puts
+listen_loop:
+    ld hl,root
+    call setcwd
+    jp c,stop_error
+    xor a
+    ld (peer_eof),a
+    ld hl,0
+    ld (available),hl
+    ld (idle_started),a
+    ld (idlepolls),a
+.wait:
+    call key
+    jp c,stop_server
+    call refill
+    jr c,.connection_error
+    ld hl,(available)
+    ld a,h
+    or l
+    jr nz,.client
+    xor a
+    ld b,UNET_FN_STATUS
+    call net
+    jp nz,stop_error
+    bit 3,e
+    jr z,.wait
+    ld a,(idle_started)
+    or a
+    jr nz,.elapsed
+    inc a
+    ld (idle_started),a
+    call clock_start
+.elapsed:
+    ld hl,idlepolls
+    inc (hl)
+    ld a,(hl)
+    cp 51
+    jr nc,close_client
+    call elapsed
+    cp 2
+    jr c,.wait
+    jr close_client
+.connection_error:
+    cp NERR_PROTO
+    jr z,close_client
+    cp NERR_CLOSED
+    jr z,close_client
+    jp stop_error
+.client:
+    call request
+    ld hl,(laststatus)
+    ld a,h
+    or l
+    jr z,close_client
+    call puts
+    ld hl,crlf
+    call puts
+close_client:
+    call cleanup_file
+    xor a
+    ld b,UNET_FN_CLOSE
+    call net
+    ; RECV may already have released/rearmed the accepted connection.
+    ; CLOSE on an already rearmed listener would disarm it. Check and rearm.
+    xor a
+    ld b,UNET_FN_STATUS
+    call net
+    jp nz,stop_error
+    bit 0,e
+    jr nz,.armed
+    xor a
+    ld de,(port)
+    ld b,UNET_FN_LISTEN
+    call net
+    jp nz,stop_error
+.armed:
+    ld a,(stopping)
+    or a
+    jp z,listen_loop
+stop_server:
+    xor a
+    jr stop_common
+stop_error:
+    ld a,3
+stop_common:
+    push af
+    xor a
+    ld b,UNET_FN_UNLISTEN
+    call net
+    pop af
+    jr done
+done_fail:
+    call net_diag
+    ld a,3
+done:
+    push af
+    ld b,UNET_FN_NETDONE
+    call net
+    jr unload
+unload_fail:
+    call net_diag
+    ld a,3
+    push af
+unload:
+    ld hl,(handle)
+    call LIBMAN.l_free
+    pop af
+    jr restore
+network_fail:
+    call net_diag
+restore_fail:
+    ld a,3
+    jr restore
+root_fail:
+    ld hl,msgrootfail
+    call puts
+    ld a,2
+restore:
+    push af
+    ld hl,original
+    call setcwd
+    pop af
+    jr release_page
+fail:
+    ld hl,msgrootfail
+    call puts
+    ld a,2
+release_page:
+    push af
+    ld a,(oldpage)
+    out (#a2),a
+    ld a,(blockid)
+    ld c,DSS_FREEMEM
+    rst DSS
+    pop af
+exit:
+    ld b,a
+    ld c,DSS_EXIT
+    rst DSS
+free_fail:
+    ld a,(blockid)
+    ld c,DSS_FREEMEM
+    rst DSS
+memfail:
+    ld a,2
+    jr exit
+usage:
+    ld hl,help
+    call puts
+    ld a,(usage_rc)
+    jr exit
+
+net_diag:
+    push af
+    ld hl,(stage)
+    call puts
+    pop af
+    ld de,dispbuf
+    call hexbyte
+    ld hl,crlf
+    call copyz
+    ld hl,dispbuf
+    call puts
+    ld hl,msgnet
+    jp puts
+net:
+    ld hl,(handle)
+    call LIBMAN.l_call
+    jr nc,.ok
+    ld a,NERR_HW
+    ld de,0
+.ok: or a
+    ret
+refill:
+    ld a,(peer_eof)
+    or a
+    jr nz,.closed
+    xor a
+    ld de,rx
+    ld ix,quantum
+    ld iy,40
+    ld b,UNET_FN_RECV
+    call net
+    jr z,.save
+    cp NERR_CLOSED
+    jr nz,.err
+    ld (peer_eof),a
+    ld a,d
+    or e
+    jr z,.closed
+.save:
+    ld a,ixl
+    and UNET_RXF_LOST
+    jr z,.intact
+    ld a,NERR_PROTO
+    jr .err
+.intact:
+    ld (available),de
+    ld hl,rx
+    ld (readptr),hl
+    or a
+    ret
+.closed:
+    ld a,NERR_CLOSED
+.err:
+    scf
+    ret
+; Only WIN2 buffers can cross the DLL boundary. Copy text out of scratch;
+; disk reads go directly to tx. One SEND owns its bytes until it returns.
+send:
+    ld a,b
+    or c
+    ret z
+    push bc
+    ld de,tx
+    ldir
+    pop bc
+send_tx:
+    call key
+    ret c
+    ld (send_count),bc
+    ld hl,65535
+    ld (ackprefix),hl
+    xor a
+    ld (stallpolls),a
+.retry:
+    ld ix,(send_count)
+    ld de,tx
+    xor a
+    ld b,UNET_FN_SEND
+    call net
+    cp NERR_AGAIN
+    jr nz,.result
+    ld hl,(ackprefix)
+    or a
+    sbc hl,de
+    jr z,.stalled
+    ld (ackprefix),de
+    xor a
+    ld (stallpolls),a
+    call clock_start
+.stalled:
+    call key
+    jr c,.abort
+    ld hl,stallpolls
+    inc (hl)
+    jr z,.abort
+    call elapsed
+    cp 30
+    jr c,.retry
+.abort:
+    ; Both Ethernet backends cancel a pending send in CLOSE. The ESP
+    ; backend requires one last identical SEND. Switching its documented
+    ; slice to zero gives the parked AT parser its normal finite timeout.
+    ld hl,(driver)
+    ld de,dllesp
+    or a
+    sbc hl,de
+    jr nz,.err
+    ld de,0
+    ld a,UNET_OPT_SENDSLICE
+    ld b,UNET_FN_SETOPT
+    call net
+    ld ix,(send_count)
+    ld de,tx
+    xor a
+    ld b,UNET_FN_SEND
+    call net
+    ld de,60
+    ld a,UNET_OPT_SENDSLICE
+    ld b,UNET_FN_SETOPT
+    call net
+    jr .err
+.result:
+    ld hl,(send_count)
+    or a
+    jr nz,.err
+    or a
+    sbc hl,de
+    ret z
+.err:
+    scf
+    ret
+; HL=address, BC=size. May span several network buffers.
+send_range:
+    ld a,b
+    or c
+    ret z
+    ld de,quantum
+    push hl
+    ld h,b
+    ld l,c
+    or a
+    sbc hl,de
+    jr nc,.full
+    pop hl
+    jp send
+.full:
+    ex (sp),hl
+    push hl
+    ld bc,quantum
+    call send
+    pop hl
+    pop bc
+    ret c
+    ld de,quantum
+    add hl,de
+    jr send_range
+sendz:
+    push hl
+    call strlen
+    pop hl
+    jp send_range
+key:
+    push hl,bc,de
+    ld c,DSS_SCANKEY
+    rst DSS
+    jr z,.no
+    ld a,e
+    cp 27
+    jr z,.yes
+    ld a,b
+    and KB_CTRL | KB_L_CTRL | KB_R_CTRL
+    jr z,.no
+    ld a,d
+    cp #ac
+    jr z,.yes
+    ld a,e
+    cp 3
+    jr nz,.no
+.yes:
+    ld a,1
+    ld (stopping),a
+    scf
+    jr .end
+.no: or a
+.end:
+    pop de,bc,hl
+    ret
+clock_start:
+    ld c,DSS_SYSTIME
+    rst DSS
+    ld a,b
+    ld (started),a
+    ret
+elapsed:
+    ld c,DSS_SYSTIME
+    rst DSS
+    ld a,(started)
+    ld c,a
+    ld a,b
+    sub c
+    ret nc
+    add a,60
+    ret
+getenv:
+    ld bc,#0146
+    rst DSS
+    jr c,.missing
+    or a
+    ret
+.missing: xor a
+    ret
+getcwd:
+    push hl
+    ld c,DSS_CURDISK
+    rst DSS
+    pop hl
+    ret c
+    add a,65
+    ld (hl),a
+    inc hl
+    ld (hl),58
+    inc hl
+    ld c,DSS_CURDIR
+    rst DSS
+    ret
+setcwd:
+    ld a,(hl)
+    or a
+    ret z
+    ld c,DSS_CHDIR
+    rst DSS
+    ret
+log_request:
+    push hl
+    ld a,(method)
+    ld hl,log_get
+    cp 'G'
+    jr z,.print
+    ld hl,log_put
+    cp 'P'
+    jr z,.print
+    ld hl,log_head
+.print:
+    call puts
+    pop hl
+    call puts
+    ld hl,log_sep
+    jp puts
+log_get: db "GET ",0
+log_put: db "PUT ",0
+log_head: db "HEAD ",0
+log_sep: db "  ",0
+puts:
+    ld c,DSS_PCHARS
+    rst DSS
+    ret
+    include "util.asm"
+    include "http.asm"
+    include "files.asm"
+    include "libman13.asm"
+
+quantum equ 2144
+; WIN1 scratch. Headers/list share lifetime but use distinct memory so that
+; parsed HTTP field pointers survive construction of the response.
+headers equ #4000
+listing equ #5001
+original equ #6901
+root equ original+260
+appdir equ root+260
+pathbuf equ appdir+256
+diskpath equ pathbuf+768
+findbuf equ diskpath+256
+envbuf equ findbuf+256
+authority equ envbuf+256
+reshead equ authority+264
+    assert reshead+1024 < #8000
+sliced: db 0
+send_count: dw 0
+ackprefix: dw 0
+stallpolls: db 0
+handle: dw 0
+driver: dw 0
+port: dw 8080
+rootopt: dw empty
+netopt: dw 0
+readonly: db 0
+oldpage: db 0
+blockid: db 0
+usage_rc: db 1
+peer_eof: db 0
+started: db 0
+idlepolls: db 0
+idle_started: db 0
+stopping: db 0
+readptr: dw 0
+available: dw 0
+empty: db 0
+env_net: db "NET",0
+env_ip: db "NET_IP",0
+adapters: dw tagrtl,dllrtl,tag509,dll509,tagwifi,dllesp,tagesp,dllesp,0
+tagrtl: db "RTL",0
+tag509: db "509B",0
+tagwifi: db "WIFI",0
+tagesp: db "ESP",0
+dllrtl: db "UNETRTL.DLL",0
+dll509: db "UNET509B.DLL",0
+dllesp: db "UNETESP.DLL",0
+banner: db "  http://",0
+msgroot: db "/  Root: ",0
+msgrw: db "  Read/write",0
+msgro: db "  Read only",0
+quitmsg: db 13,10,"Esc / Ctrl+C to stop",13,10,0
+stage: dw stage_profile
+stage_profile: db "NET profile #",0
+stage_load: db "Load driver #",0
+stage_caps: db "Driver capabilities #",0
+stage_init: db "Driver NETINIT/SETOPT #",0
+stage_ip: db "NET_IP #",0
+stage_listen: db "TCP LISTEN #",0
+msgnet: db "Network unavailable: check NET, kit DLL and NETCFG/IFUP or NETUP.",13,10,0
+msgrootfail: db "Cannot open server root.",13,10,0
+help: db "WEBSRV [-root DIR] [-port 1..65535] [-ro] [-net AUTO|RTL|509B|ESP]",13,10,"       [-mode auto|unet]   Esc / Ctrl+C exits.",13,10,0
+cmd: ds 256,0
+rx: ds quantum,0
+tx: ds quantum,0
+    assert $ < #bc00

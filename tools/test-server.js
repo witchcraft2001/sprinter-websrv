@@ -1,0 +1,243 @@
+// Execute the release EXE as Z80 instructions. Only the DSS and DLL entry
+// points are intercepted here. HTTP parsing, UTF-8 and all response bytes
+// come from the executable, including on the simulated failure paths.
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+global.window = {};
+const Z80 = require(path.resolve(process.argv[2], 'tools/exe-harness/Z80core.js'));
+const symbols = new Map([...fs.readFileSync('build/websrv.sym', 'utf8')
+  .matchAll(/^([\w.]+): EQU 0x([0-9a-f]+)/gmi)].map(m => [m[1], parseInt(m[2], 16)]));
+const exe = fs.readFileSync('build/WEBSRV.EXE');
+const uiName = /uiname: db "(.*?)"/.exec(fs.readFileSync('build/ui.inc', 'utf8'))[1];
+const ui = fs.readFileSync(path.join('build', uiName));
+const host = '192.168.1.42:8080';
+const url = p => '/api/file?path=' + encodeURIComponent(p);
+const list = p => '/api/list?path=' + encodeURIComponent(p);
+function request(method, uri, opts = {}) {
+  const {headers = [], body = Buffer.alloc(0)} = opts;
+  return Buffer.concat([Buffer.from([method + ' ' + uri + ' HTTP/1.1', 'Host: ' + host,
+    ...headers, '', ''].join('\r\n')), body]);
+}
+function upload(p, body, headers = []) {
+  return request('PUT', url(p), {headers: ['Content-Length: ' + body.length,
+    'X-Sprinter-Request: 1', ...headers], body});
+}
+function decode(reply) {
+  const split = reply.indexOf('\r\n\r\n');
+  assert.ok(split > 0, 'missing HTTP response');
+  const head = reply.subarray(0, split).toString();
+  const status = Number(head.split(' ')[1]);
+  const body = reply.subarray(split + 4);
+  return {status, head, body, json: () => JSON.parse(body)};
+}
+function machine(args, jobs, options = {}) {
+  const mem = Buffer.alloc(65536);
+  exe.copy(mem, 0x8080);
+  const cpu = new Z80({mem_read: a => mem[a], mem_write: (a, v) => {mem[a] = v;},
+    io_read: () => 6, io_write: () => {}});
+  const str = a => mem.toString('latin1', a, mem.indexOf(0, a));
+  const setstr = (a, v) => {mem.write(v + '\0', a, 'latin1');};
+  const dirs = new Set(['C:\\BIN', 'D:\\PUB', 'D:\\PUB\\DIR']);
+  const files = new Map([['C:\\BIN\\' + uiName, ui],
+    ...[...fs.readFileSync('build/ui.inc', 'utf8').matchAll(/gzname: db "(.*?)"/g)].map(m =>
+      ['C:\\BIN\\' + m[1], fs.readFileSync(path.join('build',m[1]))]), ...Array.from({length: 65},
+    (_, i) => ['D:\\PUB\\F' + i, Buffer.from([i])])]);
+  const fd = new Map(), replies = [], consoleLines = [];
+  let cwd = 'C:\\BIN', search = [], pos = 0, offset = 0, packets = [], active;
+  let pending = null, exit, ticks = 0, netCalls = 0, page = false, dll = false;
+  let minSP = 65535, bodyWritten = 0;
+  const full = name => (/^.:/.test(name) ? name : cwd + '\\' + name).replace(/\\$/, '').toUpperCase();
+  mem[0xf000] = args.length;
+  mem.write(args, 0xf001, 'ascii');
+  cpu.setState({...cpu.getState(), pc: exe.readUInt16LE(16), sp: 0xbff0, ix: 0xf000});
+  const next = () => {
+    active = jobs[pos];
+    if (typeof active === 'function') active = active(replies);
+    if (Buffer.isBuffer(active)) active = {data: active};
+    offset = 0;
+    packets = [];
+  };
+  next();
+  const hook = new Set([0x10, symbols.get('LIBMAN.l_load'), symbols.get('LIBMAN.l_call'),
+    symbols.get('LIBMAN.l_free')]);
+  for (let step = 0; exit === undefined && step < 30e6; step++) {
+    const s = cpu.getState();
+    if (!hook.has(s.pc)) {cpu.run_instruction(); continue;}
+    minSP = Math.min(minSP, s.sp);
+    const hl = (s.h << 8) + s.l, de = (s.d << 8) + s.e;
+    const setDE = v => {s.d = v >> 8; s.e = v & 255;};
+    s.flags.C = 0;
+    const err = code => {s.flags.C = 1; s.a = code;};
+    const found = () => {
+      const n = search.shift();
+      if (!n) {err(3); return;}
+      mem.fill(0, de, de + 256);
+      setstr(de + 33, n.split('\\').at(-1));
+      mem[de + 32] = dirs.has(n) ? 16 : 32;
+      mem.writeUInt32LE(files.get(n)?.length || 0, de + 28);
+      mem.writeUInt16LE((46 << 9) + (12 << 5) + 5, de + 24);
+      mem.writeUInt16LE((10 << 11) + (15 << 5), de + 22);
+    };
+    if (s.pc === 0x10) {
+      const name = () => full(str(hl));
+      switch (s.c) {
+        case 2: s.a = cwd.charCodeAt(0) - 65; break;
+        case 0x1e: setstr(hl, cwd.slice(2)); break;
+        case 0x1d:
+          if (!dirs.has(name())) err(4);
+          else cwd = name();
+          break;
+        case 0x47: setstr(hl, 'C:\\BIN\\'); break;
+        case 0x3d: assert.equal(s.b, 1); page = true; s.a = 10; break;
+        case 0x39: assert.ok(page); break;
+        case 0x3e: assert.ok(page); page = false; break;
+        case 0x46: {
+          const val = {NET: options.net || 'RTL', NET_IP: host.split(':')[0]}[str(hl)];
+          if (val) setstr(de, val);
+          s.a = val ? 255 : 0; break;
+        }
+        case 0x41: exit = s.b; break;
+        case 0x5c: consoleLines.push(str(hl)); break;
+        case 0x31:
+          s.flags.Z = Number(Boolean(active) && !(active.abort && bodyWritten > 0));
+          s.b = options.ctrl ? 8 : 0; s.d = options.ctrl ? 0xac : 0; s.e = options.ctrl ? 3 : 27;
+          break;
+        case 0x21: s.b = Math.floor(ticks / 25) % 60; break;
+        case 0x19:
+          search = [...dirs, ...files.keys()].filter(n =>
+            str(hl) === '*.*' ? n.slice(0, n.lastIndexOf('\\')) === cwd : n === name());
+          found(); break;
+        case 0x1a: found(); break;
+        case 0x0b:
+          if (files.has(name()) || dirs.has(name())) {err(7); break;}
+          files.set(name(), Buffer.alloc(0));
+          fd.set(3, {name: name(), pieces: []}); s.a = 3; break;
+        case 0x11:
+          if (!files.has(name())) {err(3); break;}
+          fd.set(3, {name: name(), at: 0}); s.a = 3; break;
+        case 0x12: {
+          const file = fd.get(s.a); assert.ok(file);
+          if (file.pieces) files.set(file.name, Buffer.concat(file.pieces));
+          fd.delete(s.a); break;
+        }
+        case 0x13: {
+          const file = fd.get(s.a), buf = files.get(file.name);
+          const n = Math.min(buf.length - file.at, de, 1231);
+          buf.copy(mem, hl, file.at, file.at + n); file.at += n; setDE(n); break;
+        }
+        case 0x14: {
+          const file = fd.get(s.a);
+          if (active.diskFull) {err(10); break;}
+          file.pieces.push(Buffer.from(mem.subarray(hl, hl + de))); bodyWritten += de; break;
+        }
+        case 0x0e: assert.ok(files.delete(name())); break;
+        case 0x10: {
+          const dest = full(str(de));
+          if (files.has(dest)) {err(7); break;}
+          assert.ok(files.has(name())); files.set(dest, files.get(name())); files.delete(name()); break;
+        }
+        default: throw Error('unexpected DSS call ' + s.c.toString(16) + ' ret ' + mem.readUInt16LE(s.sp).toString(16) + ' sp ' + s.sp.toString(16) + ' ' + consoleLines.join('') + ' job ' + pos);
+      }
+    } else if (s.pc === symbols.get('LIBMAN.l_load')) {
+      assert.equal(s.a, 1); assert.equal(str(hl), options.driver || 'UNETRTL.DLL');
+      dll = true; s.h = 0; s.l = 1;
+    } else if (s.pc === symbols.get('LIBMAN.l_free')) {
+      assert.ok(dll); dll = false;
+    } else {
+      assert.ok(dll); netCalls++; const fn = s.b; s.a = 0;
+      switch (fn) {
+        case 2: s.ix = 0x100; setDE(0x221); break;
+        case 3: case 4: case 17: case 18: case 19: break;
+        case 9: setDE(1); break;
+        case 7: {
+          ticks++; assert.ok(de >= 0x8000 && de + s.ix <= 0xc000);
+          if (!active) {setDE(0); s.ix = 0; break;}
+          const bytes = active.data;
+          const room = offset < 110 ? (active.fragment || 11) : s.ix;
+          const n = Math.min(s.ix, room, bytes.length - offset);
+          bytes.copy(mem, de, offset, offset + n); offset += n;
+          if (!n || (active.fin && offset === bytes.length)) s.a = 7;
+          setDE(n); s.ix = 0; break;
+        }
+        case 6: {
+          assert.ok(de >= 0x8000 && de + s.ix <= 0xc000);
+          const buf = Buffer.from(mem.subarray(de, de + s.ix));
+          if (!pending) {pending = {de, n: s.ix, buf}; s.a = 15; setDE(0); break;}
+          assert.equal(de, pending.de); assert.equal(s.ix, pending.n); assert.deepEqual(buf, pending.buf);
+          pending = null; packets.push(buf); setDE(s.ix); break;
+        }
+        case 8:
+          replies.push(Buffer.concat(packets)); pos++; next(); break;
+        default: throw Error('unexpected UNET function ' + fn);
+      }
+    }
+    s.pc = mem.readUInt16LE(s.sp); s.sp += 2; cpu.setState(s);
+  }
+  assert.notEqual(exit, undefined, 'hung at ' + cpu.getState().pc.toString(16) + ' ' + consoleLines.join(''));
+  assert.equal(fd.size, 0); assert.equal(cwd, 'C:\\BIN'); assert.ok(!page && !dll && !pending);
+  return {exit, files, replies, consoleLines, minSP, netCalls};
+}
+const args = '-root D:\\PUB';
+const data = crypto.randomBytes(4 * 1024 * 1024 + 17);
+const p = '/DIR/ТЕСТ.BIN';
+const scenarios = [
+  request('GET', '/'), replies => request('GET', '/', {headers: ['If-None-Match: ' +
+    /ETag: (.+)\r/i.exec(decode(replies[0]).head + '\r')[1]]}),
+  request('GET', list('/')),
+  replies => request('GET', list('/') + '&cursor=' + decode(replies[2]).json().next),
+  replies => request('GET', list('/') + '&cursor=' + decode(replies[3]).json().next),
+  {data: upload(p, data), fin: true}, request('GET', url(p)), request('HEAD', url(p)),
+  upload(p, Buffer.from('other')), upload('/EMPTY', Buffer.alloc(0)),
+  request('GET', list('/DIR')), request('GET', list('/') + '&cursor=1'),
+  {data: request('PUT', url('/SHORT'), {headers: ['X-Sprinter-Request: 1', 'Content-Length: 65000'],
+    body: data.subarray(0, 1100)}), fin: true},
+  {data: upload('/FULL', Buffer.from('xx')), diskFull: true},
+  request('GET', url('/../PRIVATE')), request('PUT', url('/NOMARK'), {headers: ['Content-Length: 0']}),
+  upload('/ORIGIN', Buffer.alloc(0), ['Origin: http://example.org']),
+  request('PUT', url('/NOCL'), {headers: ['X-Sprinter-Request: 1']}),
+  upload('/EXPECT', Buffer.from('abc'), ['Expect: 100-continue']),
+  request('PUT', url('/HUGE'), {headers:['Content-Length: 4294967296', 'X-Sprinter-Request: 1']}),
+  request('GET', '/', {headers:['Accept-Encoding: br, gzip;q=0.5']}),
+  request('GET', '/', {headers:['Accept-Encoding: gzip;q=0.000, br']}),
+  request('GET', url('/MISSING')),
+  request('GET', list('/' + 'a'.repeat(1100))),
+  upload('/TOOLONG99', Buffer.alloc(0)),
+  upload('/TEMP', Buffer.alloc(0), ['Transfer-Encoding: chunked']),
+
+];
+const run = machine(args, scenarios, {ctrl: true});
+assert.equal(run.exit, 0, run.consoleLines.join(''));
+assert.equal(run.replies.length, scenarios.length);
+const http = run.replies.map(r => r.length ? decode(r) : null);
+assert.deepEqual(http.map(r => r?.status || 0),
+  [200,304,200,200,200,201,200,200,409,201,200,409,0,507,400,403,403,411,100,413,200,200,404,414,400,400]);
+assert.deepEqual(require("node:zlib").gunzipSync(http[20].body), ui);
+assert.deepEqual(http[21].body, ui);
+assert.equal(http[24].json().error, "invalid_name");
+assert.deepEqual(http[0].body, ui);
+assert.equal(http[1].body.length, 0);
+const pages = http.slice(2,5).map(r => r.json());
+assert.deepEqual(pages.map(x => x.entries.length), [32,32,2]);
+assert.equal(new Set(pages.flatMap(x => x.entries.map(e => e.name))).size, 66);
+assert.equal(pages[2].next, null);
+assert.deepEqual(http[5].json(), {path:p, size:data.length});
+assert.deepEqual(http[6].body, data);
+assert.equal(http[7].body.length, 0);
+assert.ok(http[7].head.includes('Content-Length: ' + data.length));
+assert.ok(http[6].head.includes('filename*=UTF-8'));
+assert.equal(http[10].json().entries[0].name, 'ТЕСТ.BIN');
+assert.equal(http[10].json().entries[0].mtime, '2026-12-05T10:15:00');
+assert.equal(decode(http[18].body).status, 201);
+assert.ok(![...run.files.keys()].some(n => /WS....\.TMP|SHORT|FULL$/.test(n)));
+for (const [net, driver] of [['509B','UNET509B.DLL'],['WIFI','UNETESP.DLL']]) {
+  const ro = machine(args + ' -ro', [upload('/DENIED', data.subarray(0, 8))], {net,driver});
+  assert.equal(ro.exit, 0); assert.equal(decode(ro.replies[0]).json().error, 'read_only');
+}
+const cancel = machine(args, [{data: upload('/CANCEL', data), abort: true}]);
+assert.equal(cancel.exit, 0);
+assert.ok(![...cancel.files.keys()].some(n => /WS....\.TMP|CANCEL$/.test(n)));
+console.log('Z80 EXE passed: 4 MiB+17 PUT/GET byte comparison, HEAD, empty files, UTF-8,');
+console.log('pagination, ETag, read-only, interrupts, short body, disk full, staged responses and adapter selection.');

@@ -25,6 +25,8 @@ remove = "/api/file?path=%2FREMOVE.BIN"
 folder = "/api/dir?path=%2FBOX"
 inner = folder + "%2FINNER"
 stored = "/api/file?path=%2FBOX%2FINNER%2FKEEP.BIN"
+replaced = "/api/file?path=%2FREPLACE.BIN"
+new_payload = b"shorter\x00\xff"
 many = "/api/list?path=%2FMANY"
 # NET2/NET3 are in the first 32 entries, NET1/NET4 on the next page.
 folder_names = ["NET2", "NET3", *(f"F{i:02}" for i in range(36)), "NET1", "NET4"]
@@ -36,6 +38,7 @@ cases = [("PUT", name, payload), ("GET", "/api/list?path=%2F", b""), ("GET", nam
          ("PUT", stored, payload), ("DELETE", inner, b""), ("GET", stored, b""),
          ("DELETE", stored, b""), ("DELETE", inner, b""), ("DELETE", folder, b""),
          ("POST", folder + "&extra=", b""), ("POST", "/api/dir?path=%2FREADY.BIN", b""),
+         ("PUT", replaced, payload), ("PUT", replaced, new_payload), ("GET", replaced, b""),
          ("GET", many, b""), ("GET", many + "&cursor=1", b""),
          ("GET", "/", b""), ("GET", "/?final", b"")]
 with tempfile.TemporaryDirectory(dir=build, prefix="dss-") as directory:
@@ -50,6 +53,8 @@ with tempfile.TemporaryDirectory(dir=build, prefix="dss-") as directory:
         head = f"{method} {route} HTTP/1.1\r\nHost: 127.0.0.1:18082\r\n"
         if method in {"PUT", "PATCH", "DELETE", "POST"}:
             head += f"X-Sprinter-Request: 1\r\nContent-Length: {len(body)}\r\n"
+        if route == replaced and body == new_payload:
+            head += "X-Sprinter-Overwrite: 1\r\n"
         if route == "/":
             head += "Accept-Encoding: gzip\r\n"
         packet = (head + "\r\n").encode() + body
@@ -72,7 +77,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="dss-") as directory:
         env=dict(os.environ, SDL_VIDEODRIVER="dummy"), timeout=180)
     capture = run("mtype", "-i", img, "::/REPLIES.BIN", capture_output=True).stdout
     expected = [201, 200, 200, 200, 409, 204, 404, 200, 201, 204, 404,
-                204, 204, 201, 409, 200, 204, 204, 204, 400, 409, 200, 200, 200, 404]
+                204, 204, 201, 409, 200, 204, 204, 204, 400, 409, 201, 200, 200, 200, 200, 200, 404]
     for (method, route, _), status in zip(cases, expected):
         head, capture = capture.split(b"\r\n\r\n", 1)
         assert int(head.split()[1]) == status, head
@@ -82,6 +87,8 @@ with tempfile.TemporaryDirectory(dir=build, prefix="dss-") as directory:
         assert len(body) == count
         if method == "GET" and status == 200 and route in (name, renamed, stored):
             assert body == payload
+        elif method == "GET" and route == replaced:
+            assert body == new_payload
         elif method == "DELETE" and route == inner and status == 409:
             assert json.loads(body)["error"] == "dir_not_empty"
         elif route.startswith(many):
@@ -98,6 +105,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="dss-") as directory:
             assert gzip.decompress(body) == (build / asset).read_bytes()
     assert not capture
     assert run("mtype", "-i", img, "::/PUB/READY.BIN", capture_output=True).stdout == payload
+    assert run("mtype", "-i", img, "::/PUB/REPLACE.BIN", capture_output=True).stdout == new_payload
     entries = run("mdir", "-b", "-i", img, "::/PUB", capture_output=True).stdout.splitlines()
-    assert set(entries) == {b"::/PUB/MANY/", b"::/PUB/READY.BIN"}, entries
-    print("MAME / Estex DSS: FAT file and directory mutations verified, including nonempty directory rejection.")
+    assert set(entries) == {b"::/PUB/MANY/", b"::/PUB/READY.BIN", b"::/PUB/REPLACE.BIN"}, entries
+    print("MAME / Estex DSS: FAT file and directory mutations verified, including overwrite and nonempty directory rejection.")

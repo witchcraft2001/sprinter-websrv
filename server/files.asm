@@ -590,22 +590,33 @@ newname: ds 13,0
 serve_put:
     call file_parent
     jp c,disk_error
+    xor a
+    ld (replacing),a
     ld hl,(basename)
     call find
-    jp nc,err_exists
+    jr nc,.exists
     cp E_FILE_NOT_FOUND
     jp nz,disk_error
+    jr .create
+.exists:
+    ld a,(findbuf+32)
+    and FA_DIRECTORY | FA_LABEL
+    jp nz,err_not_file
+    ld hl,(overwriteval)
+    ld a,h
+    or l
+    jp z,err_exists
+    ld a,(findbuf+32)
+    and FA_READONLY
+    jp nz,err_ro
+    ld a,1
+    ld (replacing),a
+.create:
     ld b,0                     ; 256 CREATE.NEW attempts, never truncate
 .try:
     push bc
-    ld hl,(tempseq)
-    inc hl
-    ld (tempseq),hl
     ld de,tempname+2
-    ld a,h
-    call hexbyte
-    ld a,l
-    call hexbyte
+    call temporary_number
     ld hl,tempname
     ld de,(basename)
     call samei
@@ -702,14 +713,40 @@ serve_put:
     djnz .compare
     call key
     ret c
-    ld hl,tempname
-    ld de,(basename)
-    ld c,#10
-    rst DSS
+    ld a,(replacing)
+    or a
+    jr z,.publish_new
+    call choose_backup
     jp c,disk_error
-    xor a
-    ld (temp_owned),a
-    ld (validcursor),a
+    ld hl,(basename)
+    call find
+    jp c,disk_error
+    ld a,(findbuf+32)
+    and FA_DIRECTORY | FA_LABEL
+    jp nz,err_not_file
+    ld a,(findbuf+32)
+    and FA_READONLY
+    jp nz,err_ro
+    ld hl,(basename)
+    ld de,backupname
+    call rename_entry
+    jp c,disk_error
+    call publish_temp
+    jr c,.restore
+    call delete_backup
+    jr .reply
+.restore:
+    push af
+    ld hl,backupname
+    ld de,(basename)
+    call rename_entry
+    call c,log_backup
+    pop af
+    jp disk_error
+.publish_new:
+    call publish_temp
+    jp c,disk_error
+.reply:
     ld de,listing
     ld hl,jpath
     call append
@@ -726,7 +763,69 @@ serve_put:
     ld hl,jend
     call copyz
     ld hl,s201
+    ld a,(replacing)
+    or a
+    jr z,.done
+    ld hl,s200
+.done:
     jp json_reply
+
+; Pick a free 8.3 name without taking ownership of existing backups.
+choose_backup:
+    ld b,0
+.try:
+    push bc
+    ld de,backupname+2
+    call temporary_number
+    ld hl,backupname
+    call find
+    pop bc
+    jr c,.available
+    djnz .try
+    ld a,10                     ; DSS disk full
+    scf
+    ret
+.available:
+    cp E_FILE_NOT_FOUND
+    ret z
+    scf
+    ret
+temporary_number:
+    ld hl,(tempseq)
+    inc hl
+    ld (tempseq),hl
+    ld a,h
+    call hexbyte
+    ld a,l
+    jp hexbyte
+publish_temp:
+    ld hl,tempname
+    ld de,(basename)
+    call rename_entry
+    ret c
+    xor a
+    ld (temp_owned),a
+    ld (validcursor),a
+    ret
+rename_entry:
+    ld c,#10
+    rst DSS
+    ret
+delete_backup:
+    ld hl,backupname
+    ld c,DSS_DELETE
+    rst DSS
+    ret nc
+log_backup:
+    xor a
+    ld (validcursor),a
+    ld hl,backup_warning
+    call puts
+    ld hl,backupname
+    call puts
+    ld hl,crlf
+    jp puts
+
 set_remaining:
     ld de,remaining
     ld bc,4
@@ -832,6 +931,7 @@ attachment: db 'Content-Disposition: attachment; filename="',0
 filename8: db 34,"; filename*=UTF-8''",0
 s304: db "304 Not Modified",0
     include "ui.inc"
+backup_warning: db "Original retained as ",0
 cleanup_warning: db "DSS cleanup failed",13,10,0
 diskmsg: db "DSS file error #",0
 bodypolls: dw 0
@@ -840,8 +940,10 @@ mime: dw 0
 fh: db 0
 opened: db 0
 temp_owned: db 0
+replacing: db 0
 tempseq: dw 0
 tempname: db "WS0000.TMP",0
+backupname: db "WB0000.BAK",0
 serial: dd 0
 skip: dw 0
 validcursor: db 0

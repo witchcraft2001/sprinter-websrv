@@ -128,3 +128,72 @@ test('в таблицу и дерево попадают все каталоги
   assert.equal(E.tt.textContent, 'Каталогов: 34 · Файлов: 0');
   assert.equal(E.m.hidden, true);
 });
+
+test('совпавшее имя остаётся прежним до выбора перезаписи или переименования', async t => {
+  const api = await import('../src/js/api.js');
+  const nav = await import('../src/js/nav.js');
+  const queue = await import('../src/js/queue.js');
+  let row;
+  const requests = [];
+  class Upload {
+    upload = {};
+    headers = {};
+    open(method, url) { this.url = url; }
+    setRequestHeader(key, value) { this.headers[key] = value; }
+    send() { requests.push(this); }
+    respond(status, body) {
+      this.status = status;
+      this.responseText = JSON.stringify(body);
+      this.onload();
+    }
+  }
+  const globals = {
+    document: {createElement: () => ({
+      replaceWith: next => { row = next; },
+      querySelector: () => ({}),
+      querySelectorAll: () => [{}, {}]
+    })},
+    location: {hash: ''},
+    addEventListener() {},
+    XMLHttpRequest: Upload
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const old = globalThis[key];
+    globalThis[key] = value;
+    t.after(() => { globalThis[key] = old; });
+  }
+  for (const key of ['t', 'n', 'tt', 'c', 'b', 'h', 'f', 'm', 'g', 'p', 'd', 'nd', 'pl', 'ds']) {
+    E[key] = {value: '', setAttribute() {}};
+  }
+  E.j = {querySelector: () => null, append: next => { row = next; }};
+  t.mock.method(globalThis, 'fetch', async () => ({ok: true, json: async () => ({
+    path: '/', writable: true, next: null, entries: [{name: 'KEEP.BIN', kind: 'file', size: 4}]
+  })}));
+  api.initChannel({nav: nav.nav, job: queue.nextJob, transfer: queue.transfer, drain: nav.drain});
+  nav.initNav();
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  await tick();
+
+  queue.addFiles([new File(['abc'], 'KEEP.BIN')]);
+  assert.equal(requests.length, 0);
+  assert.match(row.innerHTML, /Перезаписать.*Переименовать/);
+  assert.doesNotMatch(row.innerHTML, /KEEP~1/);
+  const action = a => queue.onQueue({dataset: {a, id: row.innerHTML.match(/data-id="(\d+)"/)[1]}});
+  action('overwrite');
+  const first = requests[0];
+  assert.equal(first.headers['X-Sprinter-Overwrite'], '1');
+  assert.match(first.url, /KEEP\.BIN$/);
+  first.respond(200, {path: '/KEEP.BIN', size: 3});
+  await tick();
+  assert.match(row.innerHTML, /Готово/);
+
+  queue.addFiles([new File(['d'], 'UNSEEN.BIN')]);
+  const second = requests[1];
+  assert.equal(second.headers['X-Sprinter-Overwrite'], undefined);
+  second.respond(409, {error: 'exists'});
+  await tick();
+  assert.match(row.innerHTML, /Перезаписать.*Переименовать/);
+  action('saveas');
+  assert.match(row.innerHTML, /aria-label="Имя файла"/);
+  assert.equal(requests.length, 2);
+});

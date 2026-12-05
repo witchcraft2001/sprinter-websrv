@@ -459,6 +459,14 @@ dispatch:
     jp z,serve_delete
     jp serve_rename
 .upload:
+    ld hl,(overwriteval)
+    ld a,h
+    or l
+    jr z,.upload_length
+    ld de,one
+    call samei
+    jp nz,err_bad
+.upload_length:
     ld hl,(clval)
     ld a,h
     or l
@@ -606,6 +614,7 @@ label: ld hl,status
     errorentry err_missing,s404,e_missing
     errorentry err_timeout,s408,e_time
     errorentry err_exists,s409,e_exists
+    errorentry err_not_file,s409,e_not_file
     errorentry err_not_empty,s409,e_not_empty
     errorentry err_stale,s409,e_cursor
     errorentry err_length,s411,e_length
@@ -641,6 +650,7 @@ fieldcount: db 0
 hostval: dw 0
 clval: dw 0
 markval: dw 0
+overwriteval: dw 0
 originval: dw 0
 teval: dw 0
 expectval: dw 0
@@ -659,9 +669,10 @@ head_end: dw 0
 declared: dd 0
 methods: db "GGET HHEAD PPUT RPATCH DDELETE CPOST ",0
 version: db "HTTP/1.1",0
-headnames: dw n_host,hostval,n_cl,clval,n_mark,markval,n_origin,originval,n_te,teval,n_expect,expectval,n_etag,etagval,n_encoding,encodingval,0
+headnames: dw n_host,hostval,n_cl,clval,n_mark,markval,n_origin,originval,n_te,teval,n_expect,expectval,n_etag,etagval,n_encoding,encodingval,n_overwrite,overwriteval,0
 n_host: db "host",0
 n_cl: db "content-length",0
+n_overwrite: db "x-sprinter-overwrite",0
 n_mark: db "x-sprinter-request",0
 n_origin: db "origin",0
 n_te: db "transfer-encoding",0
@@ -716,6 +727,7 @@ e_missing: db "not_found",0
 e_method: db "method",0
 e_time: db "timeout",0
 e_not_empty: db "dir_not_empty",0
+e_not_file: db "not_file",0
 e_exists: db "exists",0
 e_cursor: db "stale_cursor",0
 e_length: db "length_required",0

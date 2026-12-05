@@ -31,13 +31,17 @@ export function nameOk(s) {
 }
 
 // Активные элементы очереди участвуют в проверке совпадений
-const LIVE = { wait: 1, edit: 1, send: 1, save: 1, conflict: 1, error: 1, check: 1 };
+const LIVE = { wait: 1, edit: 1, send: 1, save: 1, conflict: 1, blocked: 1, error: 1, check: 1 };
+
+function existingEntry(name, path) {
+  const c = curDir();
+  return c?.path === path && c.entries.find(e => e.name.toUpperCase() === name.toUpperCase());
+}
 
 function taken(n, path, self) {
-  n = n.toUpperCase();
-  const c = curDir();
-  return (c && c.path === path && c.entries.some(e => e.name.toUpperCase() === n))
-    || jobs.some(j => !j.download && j !== self && j.path === path && LIVE[j.state] && j.name.toUpperCase() === n);
+  return existingEntry(n, path)
+    || jobs.some(j => !j.download && j !== self && j.path === path && LIVE[j.state]
+      && j.name.toUpperCase() === n.toUpperCase());
 }
 
 // Предложение формы 8.3: чистка символов, усечение, при конфликте суффикс ~N
@@ -66,11 +70,13 @@ export function addFiles(files, items) {
     const en = it && it.webkitGetAsEntry && it.webkitGetAsEntry();
     if (en && en.isDirectory) return void dirs++;
     const j = { id: ++jid, file: f, size: f.size, path: target, orig: f.name, name: f.name, state: 'wait', sent: 0 };
-    const bad = nameOk(f.name) ? taken(f.name, target, j) && 'Имя занято' : 'Имя не в формате 8.3';
-    if (bad) {
+    const existing = existingEntry(j.name, target);
+    if (!nameOk(j.name)) {
       j.state = 'edit';
-      j.note = bad;
-      j.name = suggest(f.name, target, j);
+      j.note = 'Имя не в формате 8.3';
+      j.name = suggest(j.name, target, j);
+    } else if (existing) {
+      j.state = existing.kind === 'file' ? 'conflict' : 'blocked';
     }
     jobs.push(j);
     draw(j);
@@ -98,14 +104,15 @@ const Q = {
   cancel: ['Отменено', 'remove'],
   skip: ['Пропущено', 'remove'],
   edit: ['Уточните имя', 'ok', 'skip'],
-  conflict: ['Имя занято', 'saveas', 'skip'],
+  conflict: ['Файл уже существует', 'overwrite', 'saveas', 'skip'],
+  blocked: ['Имя занято каталогом', 'saveas', 'skip'],
   error: ['Ошибка', 'retry', 'skip'],
   native: ['Скачать через браузер', 'direct', 'remove'],
   check: ['Проверьте файл на Sprinter', 'reload', 'retry', 'skip']
 };
 const LBL = {
   cancel: 'Отменить', skip: 'Пропустить', retry: 'Повторить',
-  saveas: 'Сохранить как…', reload: 'Обновить список', remove: 'Убрать', ok: 'Передать'
+  overwrite: 'Перезаписать', saveas: 'Переименовать…', reload: 'Обновить список', remove: 'Убрать', ok: 'Передать'
 };
 
 const setState = (j, s, note, label) => {
@@ -127,7 +134,7 @@ function draw(j) {
   const progress = /^(send|get|save)$/.test(j.state);
   let h = '<span>' + (j.download ? esc(j.path) + ' → ' + esc(j.name) : esc(j.orig)
     + (j.name !== j.orig ? ' → ' + esc(j.name) : '') + ' → ' + esc(j.path)) + '</span>'
-    + '<small' + (j.state === 'done' ? ' class=ok' : /^(error|check|conflict)$/.test(j.state) ? ' class=err' : '')
+    + '<small' + (j.state === 'done' ? ' class=ok' : /^(error|check|conflict|blocked)$/.test(j.state) ? ' class=err' : '')
     + '>' + (j.label || q[0]) + (j.note ? ' · ' + esc(j.note) : '') + '</small>';
   j.els = null;
   if (progress) h += '<progress max=100></progress><small></small>';
@@ -157,6 +164,10 @@ export function onQueue(t, isKey) {
     j.sent = 0;
     setState(j, 'wait');
     api.kick();
+  } else if (a === 'overwrite' && j.state === 'conflict') {
+    j.overwrite = true;
+    setState(j, 'wait');
+    api.kick();
   } else if (a === 'saveas') { j.name = suggest(j.name, j.path, j); setState(j, 'edit'); }
   else if (a === 'reload') refresh();
   else if (a === 'remove') remove(j);
@@ -165,9 +176,14 @@ export function onQueue(t, isKey) {
 
 function confirmName(j, name) {
   name = name.trim();
-  const bad = nameOk(name) ? taken(name, j.path, j) && 'Имя занято' : 'Имя не в формате 8.3';
-  if (bad) { j.note = bad; draw(j); return; }
+  if (!nameOk(name)) {
+    j.note = 'Имя не в формате 8.3';
+    draw(j);
+    return;
+  }
   j.name = name;
+  const existing = existingEntry(name, j.path);
+  if (existing) return setState(j, existing.kind === 'file' ? 'conflict' : 'blocked');
   setState(j, 'wait');
   api.kick();
 }
@@ -273,6 +289,8 @@ function doPut(j) {
     };
     xhr.open('PUT', '/api/file?' + new URLSearchParams({ path: target }));
     xhr.setRequestHeader('X-Sprinter-Request', '1');
+    if (j.overwrite) xhr.setRequestHeader('X-Sprinter-Overwrite', '1');
+    j.overwrite = false;
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     xhr.upload.onprogress = e => progressEvent(j, e);
     xhr.upload.onload = () => {
@@ -293,8 +311,8 @@ function doPut(j) {
 function onResponse(j, xhr, target) {
   let body = null;
   try { body = JSON.parse(xhr.responseText); } catch { /* разбор ниже */ }
-  if (xhr.status === 201) {
-    // Только 201 с нашим путём (регистр может канонизировать DSS) и размером — успех
+  if (xhr.status === 201 || xhr.status === 200) {
+    // Проверить путь и размер, которые подтвердил сервер.
     const ok = body && typeof body.path === 'string' && typeof body.size === 'number'
       && body.path.toUpperCase() === target.toUpperCase() && body.size === j.size;
     if (ok) {
@@ -305,9 +323,11 @@ function onResponse(j, xhr, target) {
     return;
   }
   const er = api.err(xhr.status, body);
-  if (er.code === 'exists' || er.code === 'invalid_name') {
-    setState(j, 'conflict', er.message, er.code === 'exists' ? '' : 'Недопустимое имя');
-    return;
+  if (er.code === 'exists') return setState(j, 'conflict');
+  if (er.code === 'not_file') return setState(j, 'blocked');
+  if (er.code === 'invalid_name') {
+    j.name = suggest(j.name, j.path, j);
+    return setState(j, 'edit', er.message);
   }
   if (er.code === 'read_only') {
     // Останавливаем остальные элементы в этот каталог до обновления прав

@@ -143,7 +143,10 @@ function machine(args, jobs, options = {}) {
         }
         case 0x0e: assert.ok(files.delete(name())); break;
         case 0x10: {
+          const source = name();
           const dest = full(str(de));
+          if ((active.publishError && /WS....\.TMP$/.test(source)) ||
+              (active.restoreError && /WB....\.BAK$/.test(source))) {err(26); break;}
           if (files.has(dest)) {err(7); break;}
           assert.ok(files.has(name())); files.set(dest, files.get(name())); files.delete(name()); break;
         }
@@ -300,6 +303,38 @@ assert.equal(folderReplies[6].json().error, 'dir_not_empty');
 const locked = machine(args + ' -ro', [directory('POST', '/OTHER'), directory('DELETE', '/DIR')]);
 assert.ok(locked.replies.every(r => decode(r).json().error === 'read_only'));
 console.log('Directory creation/deletion: nesting, nonempty, conflict, permissions and cursor invalidation passed.');
+const overwrite = ['X-Sprinter-Overwrite: 1'];
+const newBytes = Buffer.from([17, 0, 42]);
+const interrupted = request('PUT', url('/F1'), {
+  headers: ['X-Sprinter-Request: 1', 'Content-Length: 9000', ...overwrite],
+  body: Buffer.from([0, 128, 255])
+});
+const overwriteRun = machine(args, [
+  upload('/F1', newBytes), request('GET', url('/F1')),
+  {data: interrupted, fin: true}, request('GET', url('/F1')),
+  {data: upload('/F1', newBytes, overwrite), diskFull: true}, request('GET', url('/F1')),
+  {data: upload('/F1', newBytes, overwrite), publishError: true}, request('GET', url('/F1')),
+  upload('/DIR', newBytes, overwrite), upload('/F1', newBytes, ['X-Sprinter-Overwrite: 0']),
+  upload('/F1', newBytes, overwrite), request('GET', url('/F1')),
+  upload('/F1', Buffer.alloc(0), overwrite), request('GET', url('/F1')),
+  upload('/NEW', newBytes, overwrite),
+]);
+const overwriteReplies = overwriteRun.replies.map(reply => reply.length ? decode(reply) : {status:0});
+assert.deepEqual(overwriteReplies.map(r => r.status), [409,200,0,200,507,200,500,200,409,400,200,200,200,200,201]);
+for (const i of [1, 3, 5, 7]) assert.deepEqual(overwriteReplies[i].body, Buffer.from([1]));
+assert.equal(overwriteReplies[8].json().error, 'not_file');
+assert.deepEqual(overwriteReplies[10].json(), {path:'/F1', size:3});
+assert.deepEqual(overwriteReplies[11].body, newBytes);
+assert.equal(overwriteReplies[13].body.length, 0);
+assert.ok(![...overwriteRun.files.keys()].some(path => /W[SB]....\.(TMP|BAK)$/.test(path)));
+const recovery = machine(args, [{data: upload('/F1', newBytes, overwrite), publishError:true, restoreError:true}]);
+assert.equal(decode(recovery.replies[0]).status, 500);
+const backup = [...recovery.files.entries()].find(([path]) => /WB....\.BAK$/.test(path));
+assert.deepEqual(backup[1], Buffer.from([1]));
+assert.ok(recovery.consoleLines.includes(backup[0].split('\\').at(-1)));
+const roOverwrite = machine(args + ' -ro', [upload('/F1', newBytes, overwrite)]);
+assert.equal(decode(roOverwrite.replies[0]).status, 403);
+console.log('Overwrite confirmation, truncated PUT, disk full, failed publish/rollback and zero bytes verified.');
 const cancel = machine(args, [{data: upload('/CANCEL', data), abort: true}]);
 assert.equal(cancel.exit, 0);
 assert.ok(![...cancel.files.keys()].some(n => /WS....\.TMP|CANCEL$/.test(n)));

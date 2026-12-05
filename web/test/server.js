@@ -185,9 +185,12 @@ function handlePut(req, res, q) {
   if (!d) return fail(res, 404, 'not_found', 'Каталог не найден');
   if (!nameOk(name)) return fail(res, 400, 'invalid_name', 'Имя не соответствует 8.3/CP866');
   if (config.readOnly || !d.writable) return fail(res, 403, 'read_only', 'Каталог открыт только для чтения');
-  if (d.entries.some(e => e.name.toUpperCase() === name.toUpperCase())) {
-    return fail(res, 409, 'exists', 'Файл с таким именем уже существует');
-  }
+  const replace = req.headers['x-sprinter-overwrite'];
+  if (replace !== undefined && replace !== '1') return fail(res, 400, 'bad_request', 'Некорректное подтверждение');
+  const canon = name.toUpperCase();
+  const existing = d.entries.find(e => e.name.toUpperCase() === canon);
+  if (existing?.kind === 'dir') return fail(res, 409, 'not_file', 'Имя занято каталогом');
+  if (existing && !replace) return fail(res, 409, 'exists', 'Файл с таким именем уже существует');
   if (req.headers['transfer-encoding']) {
     return fail(res, 411, 'length_required', 'Нужна точная длина тела');
   }
@@ -211,12 +214,13 @@ function handlePut(req, res, q) {
     if (got !== n) return fail(res, 400, 'bad_request', 'Длина тела не совпала с Content-Length');
     if (config.delayPut) await sleep(config.delayPut);
     // Канонизация регистра, как в DSS
-    const canon = name.toUpperCase();
-    d.entries.push({ name: canon, kind: 'file', size: n, mtime: localNow() });
+    const update = { name: canon, kind: 'file', size: n, mtime: localNow() };
+    if (existing) Object.assign(existing, update);
+    else d.entries.push(update);
     d.gen++;
     files.set(join2(dp, canon), Buffer.concat(chunks));
     if (config.delayPutResponse) await sleep(config.delayPutResponse); // файл сохранён, ответ ещё не ушёл
-    json(res, 201, { path: join2(dp, canon), size: n });
+    json(res, existing ? 200 : 201, { path: join2(dp, canon), size: n });
   });
 }
 

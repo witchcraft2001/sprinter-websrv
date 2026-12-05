@@ -322,7 +322,8 @@ dispatch:
     jp z,serve_ui
     cp 'H'
     jp z,serve_ui
-    jp err_method
+    ld hl,allow_ui
+    jp method_allowed
 .api:
     ld de,(target)
     ld hl,listurl
@@ -332,10 +333,17 @@ dispatch:
     ld de,(target)
     ld hl,fileurl
     call iprefix
+    jr nc,.file_path
+    ld de,(target)
+    ld hl,dirurl
+    call iprefix
     jp c,err_missing
+    ld a,2
+    jr .query
+.file_path:
     xor a
 .query:
-    ld (islist),a
+    ld (resource),a
     ld hl,qpath
     call iprefix
     jp c,err_path
@@ -346,9 +354,11 @@ dispatch:
     or a
     jr z,.validated
     ex de,hl
-    ld a,(islist)
+    ld a,(resource)
+    cp 1
+    jr z,.cursor
     or a
-    jr nz,.cursor
+    jp nz,err_bad
     ld a,(method)
     cp 'R'
     jp nz,err_bad
@@ -368,23 +378,40 @@ dispatch:
     ld a,(method)
     cp 'P'
     jp z,err_name
+    cp 'C'
+    jp z,err_name
     jp err_path
 .validname:
     ld hl,diskpath
     call log_request
-    ld a,(islist)
-    or a
-    jr z,.file
-    ld a,(method)
-    cp 'G'
-    jp nz,err_method
-    jp serve_list
-.file:
+    ld a,(resource)
+    cp 1
+    jr z,.list
+    cp 2
+    jr z,.directory
     ld a,(method)
     cp 'G'
     jp z,serve_file
     cp 'H'
     jp z,serve_file
+    cp 'C'
+    jp z,err_method
+    jr .authorize
+.list:
+    ld a,(method)
+    cp 'G'
+    jp z,serve_list
+    ld hl,allow_list
+    jp method_allowed
+.directory:
+    ld a,(method)
+    cp 'C'
+    jr z,.authorize
+    cp 'D'
+    jr z,.authorize
+    ld hl,allow_dir
+    jp method_allowed
+.authorize:
     ld a,(readonly)
     or a
     jp nz,err_ro
@@ -424,6 +451,9 @@ dispatch:
     ld a,h
     or l
     jp nz,err_bad
+    ld a,(resource)
+    cp 2
+    jp z,serve_directory
     ld a,(method)
     cp 'D'
     jp z,serve_delete
@@ -576,6 +606,7 @@ label: ld hl,status
     errorentry err_missing,s404,e_missing
     errorentry err_timeout,s408,e_time
     errorentry err_exists,s409,e_exists
+    errorentry err_not_empty,s409,e_not_empty
     errorentry err_stale,s409,e_cursor
     errorentry err_length,s411,e_length
     errorentry err_oversize,s413,e_big
@@ -586,6 +617,7 @@ label: ld hl,status
     errorentry err_space,s507,e_space
 err_method:
     ld hl,allow
+method_allowed:
     ld (extra),hl
     ld hl,s405
     ld de,e_method
@@ -622,10 +654,10 @@ fields_end:
 target: dw 0
 hname: dw 0
 hvalue: dw 0
-islist: db 0
+resource: db 0
 head_end: dw 0
 declared: dd 0
-methods: db "GGET HHEAD PPUT RPATCH DDELETE ",0
+methods: db "GGET HHEAD PPUT RPATCH DDELETE CPOST ",0
 version: db "HTTP/1.1",0
 headnames: dw n_host,hostval,n_cl,clval,n_mark,markval,n_origin,originval,n_te,teval,n_expect,expectval,n_etag,etagval,n_encoding,encodingval,0
 n_host: db "host",0
@@ -638,6 +670,7 @@ n_encoding: db "accept-encoding",0
 n_etag: db "if-none-match",0
 slash: db "/",0
 listurl: db "/api/list?",0
+dirurl: db "/api/dir?",0
 fileurl: db "/api/file?",0
 qname: db "&name=",0
 qpath: db "path=",0
@@ -650,6 +683,9 @@ http11: db "HTTP/1.1 ",0
 ctype: db 13,10,"Content-Type: ",0
 cltext: db 13,10,"Content-Length: ",0
 ending: db 13,10,"Connection: close",13,10,"X-Content-Type-Options: nosniff",13,10,0
+allow_ui: db "Cache-Control: no-store",13,10,"Allow: GET, HEAD",13,10,0
+allow_list: db "Cache-Control: no-store",13,10,"Allow: GET",13,10,0
+allow_dir: db "Cache-Control: no-store",13,10,"Allow: POST, DELETE",13,10,0
 allow: db "Cache-Control: no-store",13,10,"Allow: GET, HEAD, PUT, PATCH, DELETE",13,10,0
 no_store: db "Cache-Control: no-store",13,10,0
 crlf: db 13,10,0
@@ -679,6 +715,7 @@ e_ro: db "read_only",0
 e_missing: db "not_found",0
 e_method: db "method",0
 e_time: db "timeout",0
+e_not_empty: db "dir_not_empty",0
 e_exists: db "exists",0
 e_cursor: db "stale_cursor",0
 e_length: db "length_required",0

@@ -70,3 +70,61 @@ test('скорость и итог отображаются для PUT и GET', 
   assert.equal(downloaded, 'COPY.BIN');
   assert.equal(get.note, 'Средняя 2,0 КиБ/с');
 });
+
+test('сортировка списка по столбцам с каталогами в начале', async () => {
+  const { compareEntries } = await import('../src/js/nav.js');
+  const entries = [
+    { name: 'F10.MOD', kind: 'file', size: 1, mtime: null },
+    { name: 'F2.EXE', kind: 'file', size: 100, mtime: '2026-04-28T00:03:00' },
+    { name: 'F1.MOD', kind: 'file', size: 10, mtime: '2026-05-03T12:00:00' },
+    { name: 'DIR', kind: 'dir', size: null }
+  ];
+  const order = (key, direction) => entries.slice()
+    .sort((a, b) => compareEntries(a, b, key, direction)).map(e => e.name);
+  assert.deepEqual(order('name', 1), ['DIR', 'F1.MOD', 'F2.EXE', 'F10.MOD']);
+  assert.deepEqual(order('size', -1), ['DIR', 'F2.EXE', 'F1.MOD', 'F10.MOD']);
+  assert.deepEqual(order('mtime', -1), ['DIR', 'F1.MOD', 'F2.EXE', 'F10.MOD']);
+  assert.deepEqual(order('type', -1), ['DIR', 'F2.EXE', 'F1.MOD', 'F10.MOD']);
+});
+
+test('в таблицу и дерево попадают все каталоги, включая следующие страницы', async t => {
+  const api = await import('../src/js/api.js');
+  const nav = await import('../src/js/nav.js');
+  const globals = { document: {}, location: {hash: ''}, addEventListener() {} };
+  for (const [key, value] of Object.entries(globals)) {
+    const old = globalThis[key];
+    globalThis[key] = value;
+    t.after(() => { globalThis[key] = old; });
+  }
+  for (const key of ['t', 'n', 'tt', 'c', 'b', 'h', 'f', 'r', 'm', 'g', 'p', 'd', 'nd', 'pl', 'ds']) {
+    E[key] = { value: '', setAttribute() {} };
+  }
+  const cursors = [];
+  const pending = [];
+  t.mock.method(globalThis, 'fetch', url => new Promise(resolve => {
+    const cursor = new URL(url, 'http://sprinter').searchParams.get('cursor');
+    cursors.push(cursor);
+    pending.push(resolve);
+  }));
+  const page = (names, next) => ({ ok: true, json: async () => ({
+    path: '/', writable: true, next,
+    entries: names.map(name => ({ name, kind: 'dir', size: null, mtime: null }))
+  }) });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  api.initChannel({ nav: nav.nav, job: () => null, drain: nav.drain });
+  nav.initNav();
+  pending.shift()(page(['NET2', 'NET3', ...Array.from({length: 30}, (_, i) => 'F' + i)], 'second'));
+  await tick();
+  assert.deepEqual(cursors, [null, 'second']);
+  assert.match(E.tt.textContent, /Дочитываю/);
+  assert.doesNotMatch(E.t.innerHTML, /NET4/);
+  pending.shift()(page(['NET1', 'NET4'], null));
+  await tick();
+  assert.equal(nav.curDir().entries.length, 34);
+  for (const name of ['NET1', 'NET2', 'NET3', 'NET4']) {
+    assert.ok(E.t.innerHTML.includes('data-p="/' + name + '"'));
+    assert.ok(E.b.innerHTML.includes('data-p="/' + name + '"'));
+  }
+  assert.equal(E.tt.textContent, 'Каталогов: 34 · Файлов: 0');
+  assert.equal(E.m.hidden, true);
+});

@@ -220,6 +220,18 @@ function handlePut(req, res, q) {
   });
 }
 
+function emptyMutation(req, res) {
+  if (req.headers['expect']) {
+    fail(res, 417, 'expectation_failed', 'Тело запроса не требуется');
+    return false;
+  }
+  if (req.headers['transfer-encoding'] || Number(req.headers['content-length'] || 0)) {
+    fail(res, 400, 'bad_request', 'Тело запроса не требуется');
+    return false;
+  }
+  return true;
+}
+
 function handleChange(req, res, q) {
   if (!mutationAllowed(req)) return fail(res, 403, 'forbidden', 'Запрос не от приложения');
   const path = q.get('path') || '';
@@ -229,10 +241,7 @@ function handleChange(req, res, q) {
   const dir = dirs.get(parent);
   if (!dir) return fail(res, 404, 'not_found', 'Файл не найден');
   if (config.readOnly || !dir.writable) return fail(res, 403, 'read_only', 'Только чтение');
-  if (req.headers['expect']) return fail(res, 417, 'expectation_failed', 'Тело запроса не требуется');
-  if (req.headers['transfer-encoding'] || Number(req.headers['content-length'] || 0)) {
-    return fail(res, 400, 'bad_request', 'Тело запроса не требуется');
-  }
+  if (!emptyMutation(req, res)) return;
   const rename = req.method === 'PATCH';
   if ([...q.keys()].join(',') !== (rename ? 'path,name' : 'path')) {
     return fail(res, 400, 'bad_request', 'Некорректные параметры');
@@ -252,6 +261,39 @@ function handleChange(req, res, q) {
     dir.entries.splice(index, 1);
   }
   files.delete(oldKey);
+  dir.gen++;
+  res.writeHead(204, { 'Cache-Control': 'no-store' });
+  res.end();
+}
+
+function handleDirectory(req, res, q) {
+  if (!mutationAllowed(req)) return fail(res, 403, 'forbidden', 'Запрос не от приложения');
+  if (!emptyMutation(req, res)) return;
+  const path = q.get('path') || '';
+  if (!path.startsWith('/') || [...q.keys()].join(',') !== 'path') {
+    return fail(res, 400, 'invalid_path', 'Недопустимый путь');
+  }
+  if (path === '/') return fail(res, 404, 'not_found', 'Каталог не найден');
+  const parts = path.slice(1).split('/');
+  if (!parts.every(nameOk)) return fail(res, 400, 'invalid_name', 'Имя не соответствует 8.3/CP866');
+  const name = parts.pop().toUpperCase();
+  const parent = '/' + parts.join('/').toUpperCase();
+  const dir = dirs.get(parent);
+  if (!dir) return fail(res, 404, 'not_found', 'Каталог не найден');
+  if (config.readOnly || !dir.writable) return fail(res, 403, 'read_only', 'Только чтение');
+  const key = join2(parent, name);
+  if (req.method === 'POST') {
+    if (dirs.has(key) || files.has(key)) return fail(res, 409, 'exists', 'Имя занято');
+    dirs.set(key, { entries: [], gen: 1, writable: true });
+    dir.entries.push({ name, kind: 'dir', size: null, mtime: localNow() });
+  } else {
+    const folder = dirs.get(key);
+    if (!folder) return fail(res, 404, 'not_found', 'Каталог не найден');
+    if (!folder.writable) return fail(res, 403, 'read_only', 'Только чтение');
+    if (folder.entries.length) return fail(res, 409, 'dir_not_empty', 'Каталог не пуст');
+    dirs.delete(key);
+    dir.entries = dir.entries.filter(e => e.name !== name);
+  }
   dir.gen++;
   res.writeHead(204, { 'Cache-Control': 'no-store' });
   res.end();
@@ -325,6 +367,10 @@ async function route(req, res) {
   if (p === '/api/list') {
     if (req.method !== 'GET') return fail(res, 405, 'method', 'Метод не поддерживается', { Allow: 'GET' });
     return handleList(res, u.searchParams);
+  }
+  if (p === '/api/dir') {
+    if (req.method === 'POST' || req.method === 'DELETE') return handleDirectory(req, res, u.searchParams);
+    return fail(res, 405, 'method', 'Метод не поддерживается', { Allow: 'POST, DELETE' });
   }
   if (p === '/api/file') {
     if (req.method === 'GET' || req.method === 'HEAD') return handleFileGet(req, res, u.searchParams);

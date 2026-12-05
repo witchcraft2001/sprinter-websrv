@@ -580,6 +580,9 @@ log_request:
     ld hl,log_delete
     cp 'D'
     jr z,.print
+    ld hl,log_post
+    cp 'C'
+    jr z,.print
     ld hl,log_head
 .print:
     call puts
@@ -591,6 +594,7 @@ log_get: db "GET ",0
 log_put: db "PUT ",0
 log_patch: db "PATCH ",0
 log_delete: db "DELETE ",0
+log_post: db "POST ",0
 log_head: db "HEAD ",0
 log_sep: db "  ",0
 puts:

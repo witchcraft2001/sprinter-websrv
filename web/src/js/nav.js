@@ -7,6 +7,7 @@ let gen = 0;          // поколение запросов навигации
 let pend = false;     // переход запрошен, но ещё не подтверждён ответом
 let roots = null;     // известные каталоги корня (из уже полученных страниц)
 let moreErr = false;
+let retried = false;
 const dirty = new Set(); // каталоги, изменённые удачными PUT
 
 export const curDir = () => cur;
@@ -14,17 +15,23 @@ export const curDir = () => cur;
 export const uploadTarget = () => cur && cur.writable && !pend && !api.navPending() ? cur.path : null;
 export const noteDirty = p => dirty.add(p);
 
-// После группы операций обновить видимый изменённый каталог один раз
-export const drainDirty = () => {
+// Обновить изменённый список, затем дочитать страницы в свободном канале.
+export const drain = () => {
   if (cur && dirty.delete(cur.path)) { api.requestNav({ path: cur.path, gen }); return 1; }
   dirty.clear();
+  if (cur?.next && !moreErr) { api.requestNav({ more: 1, gen }); return 1; }
   return 0;
 };
 
 export const go = p => { location.hash = '#' + p.split('/').map(encodeURIComponent).join('/'); };
 export const refresh = () => route(1);
 export const loadMore = () => {
-  if (cur && cur.next) { moreErr = false; api.requestNav({ more: 1, gen }); }
+  if (cur?.next) {
+    moreErr = retried = false;
+    heading();
+    rows();
+    api.requestNav({ more: 1, gen });
+  }
 };
 
 export const initNav = () => {
@@ -60,19 +67,21 @@ const W = '<tr><td colspan=5 class="'; // общий префикс служеб
 
 // Единственный обработчик маршрута: крошки, папки, Back/Forward, обновление
 function route(rf) {
+  retried = false;
+  const my = ++gen;
   const p = parseHash();
   if (!p) { // некорректный фрагмент: сообщение и ссылка на корень
     pend = false;
     cur = null;
     E.n.textContent = 'Некорректный адрес';
     E.tt.textContent = '';
+    E.m.hidden = true;
     E.c.textContent = '';
     E.t.innerHTML = tree('/');
     E.b.innerHTML = W + 'err">Путь в адресе недопустим. <button data-p="/">Корень</button>';
     gate();
     return;
   }
-  const my = ++gen;
   if (!rf && (!cur || cur.path !== p)) E.f.value = '';
   const b = api.busy();
   pend = true;
@@ -87,6 +96,7 @@ export async function nav(req) {
   if (req.gen !== gen) return;
   E.n.textContent = title(req.path);
   E.tt.textContent = '';
+  E.m.hidden = true;
   E.c.innerHTML = crumbs(req.path);
   E.t.innerHTML = tree(req.path);
   E.b.innerHTML = W + '">Загрузка каталога…';
@@ -95,6 +105,7 @@ export async function nav(req) {
   catch (e) {
     if (req.gen !== gen) return;
     pend = false;
+    cur = null;
     E.h.textContent = 'Нет связи';
     const m = 'Не удалось загрузить каталог: ' + e.message;
     E.b.innerHTML = W + 'err">' + esc(m) + ' <button data-r>Повторить</button>';
@@ -107,11 +118,9 @@ export async function nav(req) {
   pend = false;
   moreErr = false;
   cur = { path: d.path, writable: !!d.writable, entries: d.entries, next: d.next };
-  if (d.path === '/') roots = d.entries.filter(e => e.kind === 'dir').map(e => e.name);
   dirty.delete(d.path);
   E.h.textContent = '';
   E.c.innerHTML = crumbs(cur.path);
-  E.t.innerHTML = tree(cur.path);
   heading();
   rows();
   gate();
@@ -120,17 +129,25 @@ export async function nav(req) {
 
 async function more(req) {
   if (req.gen !== gen || !cur || !cur.next) return;
+  const { path, next } = cur;
   let d;
-  try { d = await api.list(cur.path, cur.next); }
-  catch (e) {
+  try {
+    d = await api.list(path, next);
+    if (d.path !== path || d.next === next) throw Error();
+  } catch (e) {
     if (req.gen !== gen) return;
-    if (e.code === 'stale_cursor') return route(1); // перечитать первую страницу один раз
+    if (e.code === 'stale_cursor' && !retried) {
+      retried = pend = true;
+      gate();
+      return nav({ path, gen });
+    }
     moreErr = true;
+    heading();
     rows();
-    say('Не удалось загрузить продолжение: ' + e.message);
+    say('Не удалось загрузить продолжение');
     return;
   }
-  if (req.gen !== gen || d.path !== cur.path) return;
+  if (req.gen !== gen) return;
   cur.entries = cur.entries.concat(d.entries);
   cur.next = d.next;
   rows();
@@ -138,20 +155,22 @@ async function more(req) {
 }
 
 function heading() {
+  if (cur.path === '/') roots = cur.entries.filter(e => e.kind === 'dir').map(e => e.name);
+  E.t.innerHTML = tree(cur.path);
   E.n.textContent = title(cur.path);
   const k = cur.entries.filter(e => e.kind === 'dir').length;
   E.tt.textContent = cur.next
-    ? 'Загружено записей: ' + cur.entries.length
+    ? 'Загружено записей: ' + cur.entries.length + (moreErr ? '' : ' · Дочитываю…')
     : 'Каталогов: ' + k + ' · Файлов: ' + (cur.entries.length - k);
   const ph = cur.next ? 'Фильтр по загруженным' : 'Фильтр по имени';
   E.f.placeholder = ph;
   E.f.setAttribute('aria-label', ph);
-  E.m.hidden = !cur.next;
+  E.m.hidden = !moreErr;
 }
 
 const gate = () => {
   const no = !uploadTarget();
-  E.p.disabled = E.d.disabled = no;
+  E.p.disabled = E.d.disabled = E.nd.disabled = no;
   E.pl.textContent = cur && !cur.writable ? 'Только чтение' : 'Отправить файлы';
 };
 
@@ -179,25 +198,50 @@ const tree = p => {
 };
 
 const T = { EXE: 'Программа', MOD: 'Музыка', TXT: 'Текст', DAT: 'Данные' };
+const typeLabel = entry => entry.kind === 'dir' ? 'Каталог'
+  : T[entry.name.slice(entry.name.lastIndexOf('.') + 1).toUpperCase()] || 'Файл';
+
+const compareText = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' }).compare;
+let sortKey = 'name';
+let order = 1;
+export function sortBy(button) {
+  const key = button.dataset.sort;
+  order = key === sortKey ? -order : 1;
+  sortKey = key;
+  E.sh.querySelector('[aria-sort]').removeAttribute('aria-sort');
+  button.parentElement.setAttribute('aria-sort', order > 0 ? 'ascending' : 'descending');
+  rows();
+}
+
+export function compareEntries(a, b, key, direction) {
+  if (a.kind !== b.kind) return a.kind === 'dir' ? -1 : 1;
+  const left = key === 'type' ? typeLabel(a) : a[key];
+  const right = key === 'type' ? typeLabel(b) : b[key];
+  if (left == null || right == null) {
+    return Number(left == null) - Number(right == null) || compareText(a.name, b.name);
+  }
+  const difference = left === right ? 0 : typeof left === 'number' ? left - right
+    : key === 'mtime' ? (left < right ? -1 : 1) : compareText(left, right);
+  return direction * difference || compareText(a.name, b.name);
+}
 
 export const rows = () => {
   if (!cur) return;
   const f = E.f.value.toUpperCase();
   let h = '', n = 0;
-  for (const e of cur.entries) {
+  for (const e of cur.entries.slice().sort((a, b) => compareEntries(a, b, sortKey, order))) {
     if (f && !e.name.toUpperCase().includes(f)) continue;
     n++;
     const dir = e.kind === 'dir';
     const path = join(cur.path, e.name);
-    const t = dir ? 0 : T[e.name.slice(e.name.lastIndexOf('.') + 1).toUpperCase()];
     h += '<tr><td>' + (dir
       ? '<button class=rn data-p="' + esc(path) + '">' + icon('folder')
       : '<span class=rn>' + icon('doc'))
       + esc(e.name) + (dir ? '</button>' : '</span>')
-      + '<td class=type>' + (dir ? 'Каталог' : t || 'Файл')
+      + '<td class=type>' + typeLabel(e)
       + '<td>' + (dir ? '—' : kb(e.size))
       + '<td class=date>' + fdate(e.mtime)
-      + '<td class=action>' + (dir ? '' : actions(e, path));
+      + '<td class=action>' + actions(e, path);
   }
   if (!n) h = W + '">' + (f ? 'Совпадений нет' : 'Каталог пуст');
   if (moreErr) h += W + 'err">Продолжение списка не загружено. <button data-r="m">Повторить</button>';
@@ -209,6 +253,9 @@ const fileButton = (action, label, name, glyph) =>
   + '" title="' + label + '" aria-label="' + label + ' ' + esc(name) + '">' + icon(glyph) + '</button>';
 
 function actions(e, path) {
+  if (e.kind === 'dir') {
+    return cur.writable ? '<div class=file-actions>' + fileButton('rmdir', 'Удалить каталог', e.name, 'trash') + '</div>' : '';
+  }
   const get = e.size > TRACK_DOWNLOAD
     ? '<a class=dl href="/api/file?' + new URLSearchParams({ path })
       + '" download="' + esc(e.name) + '" aria-label="Скачать ' + esc(e.name) + '" title="Скачать через браузер">' + icon('down') + '</a>'

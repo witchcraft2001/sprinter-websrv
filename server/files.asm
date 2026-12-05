@@ -468,6 +468,42 @@ hexbyte:
     add a,'A'-'9'-1
 .emit:
     jp emit
+serve_directory:
+    call file_parent           ; Resolve the parent and reject the published root.
+    jp c,disk_error
+    ld a,(method)
+    cp 'D'
+    ld hl,(basename)
+    jr z,.delete_check
+    call find
+    ; MKDIR alone only checks for a directory of that name. FFIRST also
+    ; rejects a regular file with the same name.
+    jp nc,err_exists
+    cp E_FILE_NOT_FOUND
+    jp nz,disk_error
+    call key
+    ret c
+    ld hl,(basename)
+    ld c,DSS_MKDIR
+    rst DSS
+    jp mutation_result
+.delete_check:
+    call find
+    jp c,disk_error
+    ld a,(findbuf+32)
+    and FA_DIRECTORY | FA_LABEL
+    cp FA_DIRECTORY
+    jp nz,err_missing
+    ld a,(findbuf+32)
+    and FA_READONLY
+    jp nz,err_ro
+    call key
+    ret c
+    ld hl,(basename)
+    ld c,#1c                   ; DSS RMDIR checks for emptiness.
+    rst DSS
+    jp mutation_result
+
 serve_delete:
     call locate_regular
     jp c,disk_error
@@ -768,6 +804,8 @@ disk_error:
     jp z,err_space
     cp 10
     jp z,err_space
+    cp 11
+    jp z,err_not_empty
     cp 8
     jp z,err_ro
     cp #18

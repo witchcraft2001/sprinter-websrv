@@ -6,6 +6,7 @@ export const err = (s, b) => {
     invalid_name: 'Недопустимое имя',
     read_only: 'Только чтение',
     exists: 'Имя занято',
+    dir_not_empty: 'Каталог не пуст',
     not_found: 'Файл не найден',
     forbidden: 'Операция запрещена',
     busy: 'Sprinter занят',
@@ -43,13 +44,13 @@ export const navPending = () => !!navReq;
 export const requestNav = r => { navReq = r; kick(); };
 
 // Изменения файлов используют тот же канал, что навигация и передачи.
-export const changeFile = (path, name) => new Promise((resolve, reject) => {
+export const change = (resource, method, path, name) => new Promise((resolve, reject) => {
   const q = new URLSearchParams({ path });
   if (name != null) q.set('name', name);
   changes.push(async () => {
     try {
-      const r = await fetch('/api/file?' + q, {
-        method: name == null ? 'DELETE' : 'PATCH',
+      const r = await fetch('/api/' + resource + '?' + q, {
+        method,
         headers: { 'X-Sprinter-Request': '1' }
       });
       if (r.status !== 204) throw err(r.status, await r.json().catch(() => 0));

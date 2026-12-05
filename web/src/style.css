@@ -63,7 +63,7 @@ progress{accent-color:#086d90}
 .file-actions{display:flex;justify-content:flex-end;gap:3px}
 .file-actions .dl{padding:6px;border-radius:4px}
 .file-actions .dl:hover{background:#e4f0f4}
-.file-actions [data-file=delete]{color:#943332}
+.file-actions :is([data-file=delete],[data-file=rmdir]){color:#943332}
 dialog{width:min(400px,92vw);padding:22px;border:1px solid #ccd6db;border-radius:9px;background:#fff;color:inherit}
 dialog::backdrop{background:#17263088}
 dialog h2{margin:0;font-size:19px}
@@ -72,3 +72,8 @@ dialog p{overflow-wrap:anywhere}
 .dialog-actions button{padding:8px 12px;border-radius:5px}
 #fa{background:#086d90;color:#fff}
 #fa.danger{background:#9b2c2c}
+
+th button{padding:0;font:inherit;text-transform:inherit;color:inherit}
+th[aria-sort] button{color:#08566e}
+th[aria-sort=ascending] button::after{content:" ↑"}
+th[aria-sort=descending] button::after{content:" ↓"}

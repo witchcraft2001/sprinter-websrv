@@ -22,11 +22,22 @@ payload = bytes(range(256)) * 5
 name = "/api/file?path=%2FTEST.BIN"
 renamed = "/api/file?path=%2FREADY.BIN"
 remove = "/api/file?path=%2FREMOVE.BIN"
+folder = "/api/dir?path=%2FBOX"
+inner = folder + "%2FINNER"
+stored = "/api/file?path=%2FBOX%2FINNER%2FKEEP.BIN"
+many = "/api/list?path=%2FMANY"
+# NET2/NET3 are in the first 32 entries, NET1/NET4 on the next page.
+folder_names = ["NET2", "NET3", *(f"F{i:02}" for i in range(36)), "NET1", "NET4"]
 cases = [("PUT", name, payload), ("GET", "/api/list?path=%2F", b""), ("GET", name, b""),
          ("HEAD", name, b""), ("PUT", name, b"xyz"),
          ("PATCH", name + "&name=READY.BIN", b""), ("GET", name, b""),
          ("GET", renamed, b""), ("PUT", remove, b"data"), ("DELETE", remove, b""),
-         ("GET", remove, b""), ("GET", "/", b""), ("GET", "/?final", b"")]
+         ("GET", remove, b""), ("POST", folder, b""), ("POST", inner, b""),
+         ("PUT", stored, payload), ("DELETE", inner, b""), ("GET", stored, b""),
+         ("DELETE", stored, b""), ("DELETE", inner, b""), ("DELETE", folder, b""),
+         ("POST", folder + "&extra=", b""), ("POST", "/api/dir?path=%2FREADY.BIN", b""),
+         ("GET", many, b""), ("GET", many + "&cursor=1", b""),
+         ("GET", "/", b""), ("GET", "/?final", b"")]
 with tempfile.TemporaryDirectory(dir=build, prefix="dss-") as directory:
     work = Path(directory)
     def run(*args, **kwargs):
@@ -37,7 +48,7 @@ with tempfile.TemporaryDirectory(dir=build, prefix="dss-") as directory:
     requests = []
     for method, route, body in cases:
         head = f"{method} {route} HTTP/1.1\r\nHost: 127.0.0.1:18082\r\n"
-        if method in {"PUT", "PATCH", "DELETE"}:
+        if method in {"PUT", "PATCH", "DELETE", "POST"}:
             head += f"X-Sprinter-Request: 1\r\nContent-Length: {len(body)}\r\n"
         if route == "/":
             head += "Accept-Encoding: gzip\r\n"
@@ -53,13 +64,15 @@ with tempfile.TemporaryDirectory(dir=build, prefix="dss-") as directory:
         env=dict(os.environ, PYTHONPATH=str((root / "../libman/src").resolve())))
     run("mcopy", "-i", img, "PROFILE.EXE", "::")
     run("mcopy", "-o", "-i", img, "OFFLINE.DLL", "::/UNETESP.DLL")
-    run("mmd", "-i", img, "::/PUB")
+    run("mmd", "-i", img, "::/PUB", "::/PUB/MANY")
+    run("mmd", "-i", img, *["::/PUB/MANY/" + folder for folder in folder_names])
     run(mame, "sprinter", "-bios", "v3.06", "-rompath", resources / "roms", "-hard1", "system.chd",
         "-beta:wd179x:1", "35hd", "-flop2", img, "-video", "none", "-sound", "none", "-nothrottle",
         "-autoboot_script", fixture / "boot.lua", "-seconds_to_run", "230",
         env=dict(os.environ, SDL_VIDEODRIVER="dummy"), timeout=180)
     capture = run("mtype", "-i", img, "::/REPLIES.BIN", capture_output=True).stdout
-    expected = [201, 200, 200, 200, 409, 204, 404, 200, 201, 204, 404, 200, 404]
+    expected = [201, 200, 200, 200, 409, 204, 404, 200, 201, 204, 404,
+                204, 204, 201, 409, 200, 204, 204, 204, 400, 409, 200, 200, 200, 404]
     for (method, route, _), status in zip(cases, expected):
         head, capture = capture.split(b"\r\n\r\n", 1)
         assert int(head.split()[1]) == status, head
@@ -67,10 +80,18 @@ with tempfile.TemporaryDirectory(dir=build, prefix="dss-") as directory:
         count = 0 if method == "HEAD" else size
         body, capture = capture[:count], capture[count:]
         assert len(body) == count
-        if method == "GET" and status == 200 and route in (name, renamed):
+        if method == "GET" and status == 200 and route in (name, renamed, stored):
             assert body == payload
+        elif method == "DELETE" and route == inner and status == 409:
+            assert json.loads(body)["error"] == "dir_not_empty"
+        elif route.startswith(many):
+            page = json.loads(body)
+            assert all(entry["kind"] == "dir" for entry in page["entries"])
+            more = "&cursor=" in route
+            assert [entry["name"] for entry in page["entries"]] == (folder_names[32:] if more else folder_names[:32])
+            assert page["next"] == (None if more else "1")
         elif route.startswith("/api/list"):
-            item, = json.loads(body)["entries"]
+            item, = [e for e in json.loads(body)["entries"] if e["kind"] == "file"]
             assert (item["name"], item["size"]) == ("TEST.BIN", len(payload))
         elif route == "/":
             asset = re.search(r'uiname: db "(.*?)"', (build / "ui.inc").read_text())[1]
@@ -78,5 +99,5 @@ with tempfile.TemporaryDirectory(dir=build, prefix="dss-") as directory:
     assert not capture
     assert run("mtype", "-i", img, "::/PUB/READY.BIN", capture_output=True).stdout == payload
     entries = run("mdir", "-b", "-i", img, "::/PUB", capture_output=True).stdout.splitlines()
-    assert entries == [b"::/PUB/READY.BIN"], entries
-    print("MAME / Estex DSS: 13 HTTP responses and the actual FAT rename/delete verified.")
+    assert set(entries) == {b"::/PUB/MANY/", b"::/PUB/READY.BIN"}, entries
+    print("MAME / Estex DSS: FAT file and directory mutations verified, including nonempty directory rejection.")

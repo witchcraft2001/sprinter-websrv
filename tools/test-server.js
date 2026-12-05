@@ -86,6 +86,14 @@ function machine(args, jobs, options = {}) {
       switch (s.c) {
         case 2: s.a = cwd.charCodeAt(0) - 65; break;
         case 0x1e: setstr(hl, cwd.slice(2)); break;
+        case 0x1b:
+          assert.ok(!files.has(name()) && !dirs.has(name()));
+          dirs.add(name()); break;
+        case 0x1c:
+          assert.ok(dirs.has(name()));
+          if ([...dirs, ...files.keys()].some(n => n.startsWith(name() + '\\'))) err(11);
+          else dirs.delete(name());
+          break;
         case 0x1d:
           if (!dirs.has(name())) err(4);
           else cwd = name();
@@ -267,6 +275,31 @@ const readonlyChanges = machine(args + ' -ro', [rename('/F0', 'FNEW'), marked('D
 assert.deepEqual(readonlyChanges.replies.map(reply => decode(reply).json().error), ['read_only', 'read_only']);
 assert.deepEqual(readonlyChanges.files.get('D:\\PUB\\F0'), Buffer.from([0]));
 console.log('PATCH/DELETE: CP866 rename, byte preservation, read-only, destination conflicts and stale cursors passed.');
+const dirUrl = p => '/api/dir?path=' + encodeURIComponent(p);
+const directory = (method, path) => marked(method, dirUrl(path));
+const folder = '/АРХИВ';
+const folders = machine(args, [
+  request('GET', list('/')),
+  directory('POST', folder),
+  replies => request('GET', list('/') + '&cursor=' + decode(replies[0]).json().next),
+  directory('POST', folder),
+  directory('POST', '/F1'),
+  directory('POST', folder + '/СЮДА'),
+  directory('DELETE', folder),
+  directory('DELETE', '/F1'),
+  marked('DELETE', dirUrl(folder), ['Origin: http://example.org']),
+  directory('DELETE', folder + '/СЮДА'),
+  directory('DELETE', folder),
+  directory('DELETE', '/'),
+  directory('POST', '/BAD//NAME'),
+  request('POST', dirUrl('/UNMARKED')),
+]);
+const folderReplies = folders.replies.map(decode);
+assert.deepEqual(folderReplies.map(r => r.status), [200,204,409,409,409,204,409,404,403,204,204,404,400,403]);
+assert.equal(folderReplies[6].json().error, 'dir_not_empty');
+const locked = machine(args + ' -ro', [directory('POST', '/OTHER'), directory('DELETE', '/DIR')]);
+assert.ok(locked.replies.every(r => decode(r).json().error === 'read_only'));
+console.log('Directory creation/deletion: nesting, nonempty, conflict, permissions and cursor invalidation passed.');
 const cancel = machine(args, [{data: upload('/CANCEL', data), abort: true}]);
 assert.equal(cancel.exit, 0);
 assert.ok(![...cancel.files.keys()].some(n => /WS....\.TMP|CANCEL$/.test(n)));

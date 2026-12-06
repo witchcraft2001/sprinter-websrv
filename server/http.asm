@@ -26,7 +26,7 @@ request:
     cp 10
     jp nc,err_timeout
     call refill
-    ret c
+    jp c,recv_dropped
     ld hl,(available)
     ld a,h
     or l
@@ -300,7 +300,7 @@ dispatch:
     ld hl,(clval)
     ld a,h
     or l
-    jr z,.route
+    jr z,.root
     call parse_num
     jr nc,.lengthok
     ld a,(numoverflow)
@@ -310,6 +310,10 @@ dispatch:
 .lengthok:
     ld (length32),hl
     ld (length32+2),de
+.root:
+    ld hl,root
+    call setcwd
+    jp c,disk_error
 .route:
     ld hl,(target)
     ld de,slash

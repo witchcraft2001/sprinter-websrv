@@ -7,7 +7,9 @@ let gen = 0;          // поколение запросов навигации
 let pend = false;     // переход запрошен, но ещё не подтверждён ответом
 let roots = null;     // известные каталоги корня (из уже полученных страниц)
 let moreErr = false;
+let listErr = '';
 let retried = false;
+const selected = new Set();
 const dirty = new Set(); // каталоги, изменённые удачными PUT
 
 export const curDir = () => cur;
@@ -19,7 +21,7 @@ export const noteDirty = p => dirty.add(p);
 export const drain = () => {
   if (cur && dirty.delete(cur.path)) { api.requestNav({ path: cur.path, gen }); return 1; }
   dirty.clear();
-  if (cur?.next && !moreErr) { api.requestNav({ more: 1, gen }); return 1; }
+  if (cur?.next && !moreErr && !listErr) { api.requestNav({ more: 1, gen }); return 1; }
   return 0;
 };
 
@@ -63,13 +65,14 @@ function parseHash() {
   return '/' + out.join('/');
 }
 
-const W = '<tr><td colspan=5 class="'; // общий префикс служебной строки таблицы
+const W = '<tr><td colspan=6 class="'; // общий префикс служебной строки таблицы
 
 // Единственный обработчик маршрута: крошки, папки, Back/Forward, обновление
 function route(rf) {
   retried = false;
   const my = ++gen;
   const p = parseHash();
+  if (cur?.path !== p) selected.clear();
   if (!p) { // некорректный фрагмент: сообщение и ссылка на корень
     pend = false;
     cur = null;
@@ -94,21 +97,27 @@ function route(rf) {
 export async function nav(req) {
   if (req.more) return more(req);
   if (req.gen !== gen) return;
-  E.n.textContent = title(req.path);
-  E.tt.textContent = '';
+  listErr = '';
+  pend = true;
+  if (cur?.path !== req.path) {
+    cur = null;
+    E.n.textContent = title(req.path);
+    E.tt.textContent = '';
+    E.c.innerHTML = crumbs(req.path);
+    E.t.innerHTML = tree(req.path);
+    E.b.innerHTML = W + '">Загрузка каталога…';
+  }
   E.m.hidden = true;
-  E.c.innerHTML = crumbs(req.path);
-  E.t.innerHTML = tree(req.path);
-  E.b.innerHTML = W + '">Загрузка каталога…';
+  gate();
   let d;
   try { d = await api.list(req.path); }
   catch (e) {
     if (req.gen !== gen) return;
     pend = false;
-    cur = null;
-    E.h.textContent = 'Нет связи';
     const m = 'Не удалось загрузить каталог: ' + e.message;
-    E.b.innerHTML = W + 'err">' + esc(m) + ' <button data-r>Повторить</button>';
+    listErr = W + 'err">' + esc(m) + ' <button data-r>Повторить</button>';
+    if (cur) rows();
+    else E.b.innerHTML = listErr;
     gate();
     say(m);
     return;
@@ -119,13 +128,13 @@ export async function nav(req) {
   moreErr = false;
   cur = { path: d.path, writable: !!d.writable, entries: d.entries, next: d.next };
   dirty.delete(d.path);
-  E.h.textContent = '';
   E.c.innerHTML = crumbs(cur.path);
   heading();
   rows();
   gate();
   E.ds.textContent = cur.path;
 }
+
 
 async function more(req) {
   if (req.gen !== gen || !cur || !cur.next) return;
@@ -172,6 +181,7 @@ const gate = () => {
   const no = !uploadTarget();
   E.p.disabled = E.d.disabled = E.nd.disabled = no;
   E.pl.textContent = cur && !cur.writable ? 'Только чтение' : 'Отправить файлы';
+  selectionState();
 };
 
 const crumbs = p => {
@@ -225,16 +235,48 @@ export function compareEntries(a, b, key, direction) {
   return direction * difference || compareText(a.name, b.name);
 }
 
+const boxes = () => E.b.querySelectorAll('[data-pick]');
+export function toggleSelection(input) {
+  if (pend || !cur) return;
+  for (const box of input === E.all ? boxes() : [input]) {
+    box.checked = input.checked;
+    const name = box.dataset.pick;
+    if (box.checked) selected.add(name);
+    else selected.delete(name);
+  }
+  selectionState();
+}
+
+function selectionState() {
+  const count = cur && !pend ? E.b.querySelectorAll('[data-pick]:checked').length : 0;
+  const total = boxes().length;
+  E.all.disabled = pend || !total;
+  E.all.checked = count > 0 && count === total;
+  E.all.indeterminate = count > 0 && count < total;
+  E.bulk.hidden = !count;
+  E.dels.disabled = !uploadTarget();
+  E.count.textContent = 'Выбрано: ' + count;
+}
+
+export function selection() {
+  if (!cur || pend) return [];
+  const visible = new Set(Array.from(E.b.querySelectorAll('[data-pick]:checked'), box => box.dataset.pick));
+  return cur.entries.filter(e => e.kind === 'file' && visible.has(e.name));
+}
+
 export const rows = () => {
   if (!cur) return;
   const f = E.f.value.toUpperCase();
   let h = '', n = 0;
   for (const e of cur.entries.slice().sort((a, b) => compareEntries(a, b, sortKey, order))) {
-    if (f && !e.name.toUpperCase().includes(f)) continue;
+    if (f && !e.name.toUpperCase().includes(f)) { selected.delete(e.name); continue; }
     n++;
     const dir = e.kind === 'dir';
     const path = join(cur.path, e.name);
-    h += '<tr><td>' + (dir
+    const name = esc(e.name);
+    h += '<tr><td class=pick>' + (dir ? '' : '<input type=checkbox data-pick="' + name
+      + '" aria-label="Выбрать ' + name + '"' + (selected.has(e.name) ? ' checked' : '') + '>')
+      + '<td>' + (dir
       ? '<button class=rn data-p="' + esc(path) + '">' + icon('folder')
       : '<span class=rn>' + icon('doc'))
       + esc(e.name) + (dir ? '</button>' : '</span>')
@@ -244,8 +286,10 @@ export const rows = () => {
       + '<td class=action>' + actions(e, path);
   }
   if (!n) h = W + '">' + (f ? 'Совпадений нет' : 'Каталог пуст');
-  if (moreErr) h += W + 'err">Продолжение списка не загружено. <button data-r="m">Повторить</button>';
+  if (listErr) h += listErr;
+  else if (moreErr) h += W + 'err">Продолжение списка не загружено. <button data-r="m">Повторить</button>';
   E.b.innerHTML = h;
+  selectionState();
 };
 
 const fileButton = (action, label, name, glyph) =>

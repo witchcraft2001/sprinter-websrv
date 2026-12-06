@@ -117,16 +117,7 @@ start:
     ld (sliced),a
     ld hl,stage_init
     ld (stage),hl
-    ld b,UNET_FN_NETINIT
-    call net
-    jp nz,unload_fail
-    ld a,(sliced)
-    or a
-    jr z,.ip
-    ld a,UNET_OPT_SENDSLICE
-    ld de,60
-    ld b,UNET_FN_SETOPT
-    call net
+    call init_net
     jp nz,done_fail
 .ip:
     ld hl,stage_ip
@@ -158,10 +149,7 @@ start:
 .ready:
     ld hl,stage_listen
     ld (stage),hl
-    xor a
-    ld de,(port)
-    ld b,UNET_FN_LISTEN
-    call net
+    call arm_listener
     jp nz,done_fail
     ld hl,(driver)
     call puts
@@ -183,11 +171,9 @@ start:
     ld hl,quitmsg
     call puts
 listen_loop:
-    ld hl,root
-    call setcwd
-    jp c,stop_error
     xor a
     ld (peer_eof),a
+    ld (transport_fault),a
     ld hl,0
     ld (available),hl
     ld (idle_started),a
@@ -201,12 +187,18 @@ listen_loop:
     ld a,h
     or l
     jr nz,.client
+    call socket_status
+    jp nz,status_fault
+    ld a,e
+    and UNET_ST_LISTEN | UNET_ST_ACCEPT
+    jr nz,.ready
+    ld a,NERR_STATE
+    jp status_fault
+.ready:
     xor a
-    ld b,UNET_FN_STATUS
-    call net
-    jp nz,stop_error
-    bit 3,e
-    jr z,.wait
+    ld (recovery_count),a
+    bit 0,e
+    jr nz,.wait
     ld a,(idle_started)
     or a
     jr nz,.elapsed
@@ -225,45 +217,94 @@ listen_loop:
     jr close_client
 .connection_error:
     cp NERR_PROTO
-    jr z,close_client
+    jr nz,.other_error
+    call recv_dropped
+    jr close_client
+.other_error:
     cp NERR_CLOSED
     jr z,close_client
-    jp stop_error
+    ld hl,stage_recv
+    jr recover_network
 .client:
+    xor a
+    ld (recovery_count),a
     call request
+    push af
     ld hl,(laststatus)
     ld a,h
     or l
-    jr z,close_client
+    jr z,.logged
     call puts
     ld hl,crlf
+    pop af
+    jr nc,.log_result
+    ld hl,msg_incomplete
+.log_result:
     call puts
+    jr close_client
+.logged:
+    pop af
 close_client:
     call cleanup_file
+    ld a,(stopping)
+    or a
+    jr nz,stop_server
+    call socket_status
+    jr nz,status_fault
+    ; RECV can already have rearmed the listener after a peer FIN.
+    ; Closing that state would tear down the listening socket itself.
+    bit 0,e
+    jr nz,.closed
     xor a
     ld b,UNET_FN_CLOSE
     call net
-    ; RECV may already have released/rearmed the accepted connection.
-    ; CLOSE on an already rearmed listener would disarm it. Check and rearm.
-    xor a
-    ld b,UNET_FN_STATUS
-    call net
-    jp nz,stop_error
-    bit 0,e
-    jr nz,.armed
-    xor a
-    ld de,(port)
-    ld b,UNET_FN_LISTEN
-    call net
-    jp nz,stop_error
-.armed:
-    ld a,(stopping)
+    ld hl,stage_close
+    call nz,log_status
+    call socket_status
+    jr nz,status_fault
+.closed:
+    ld a,(transport_fault)
     or a
+    jr nz,recover_network.retry
+    bit 0,e
+    jp nz,listen_loop
+    call arm_listener
     jp z,listen_loop
+listen_fault:
+    ld hl,stage_listen
+    jr recover_network
+status_fault:
+    ld hl,stage_status
+recover_network:
+    call log_status
+.retry:
+    call key
+    jr c,stop_server
+    ld hl,recovery_count
+    inc (hl)
+    ld a,(hl)
+    cp 4
+    jr nc,stop_error
+    ld b,UNET_FN_NETDONE
+    call net
+    call init_net
+    jr nz,.init_fault
+    call arm_listener
+    jr nz,listen_fault
+    ld hl,msg_rearmed
+    call puts
+    jp listen_loop
+.init_fault:
+    ld hl,stage_init
+    jr recover_network
 stop_server:
+    ld hl,msg_stopped
+    call puts
     xor a
     jr stop_common
 stop_error:
+    ld hl,msg_failed
+    call puts
     ld a,3
 stop_common:
     push af
@@ -333,9 +374,44 @@ usage:
     ld a,(usage_rc)
     jr exit
 
+init_net:
+    ld b,UNET_FN_NETINIT
+    call net
+    ret nz
+    ld a,(sliced)
+    or a
+    ret z
+    ld a,UNET_OPT_SENDSLICE
+    ld de,60
+    ld b,UNET_FN_SETOPT
+    jr net
+arm_listener:
+    xor a
+    ld de,(port)
+    ld b,UNET_FN_LISTEN
+    jr net
+socket_status:
+    xor a
+    ld b,UNET_FN_STATUS
+    jr net
+recv_dropped:
+    ld hl,stage_recv
+    jr transfer_error
+transfer_error:
+    cp NERR_HW
+    jr z,.fault
+    cp NERR_STATE
+    jr nz,log_status
+.fault:
+    ld (transport_fault),a
+    jr log_status
 net_diag:
-    push af
     ld hl,(stage)
+    call log_status
+    ld hl,msgnet
+    jp puts
+log_status:
+    push af
     call puts
     pop af
     ld de,dispbuf
@@ -343,8 +419,6 @@ net_diag:
     ld hl,crlf
     call copyz
     ld hl,dispbuf
-    call puts
-    ld hl,msgnet
     jp puts
 net:
     ld hl,(handle)
@@ -365,6 +439,8 @@ refill:
     ld b,UNET_FN_RECV
     call net
     jr z,.save
+    cp NERR_RECV_TIMEOUT
+    jr z,.idle
     cp NERR_CLOSED
     jr nz,.err
     ld (peer_eof),a
@@ -374,15 +450,23 @@ refill:
 .save:
     ld a,ixl
     and UNET_RXF_LOST
-    jr z,.intact
-    ld a,NERR_PROTO
-    jr .err
+    jr nz,.lost
+    ld hl,quantum
+    or a
+    sbc hl,de
+    jr c,.lost
+    jr .intact
+.idle:
+    ld de,0
 .intact:
     ld (available),de
     ld hl,rx
     ld (readptr),hl
     or a
     ret
+.lost:
+    ld a,NERR_PROTO
+    jr .err
 .closed:
     ld a,NERR_CLOSED
 .err:
@@ -432,6 +516,13 @@ send_tx:
     cp 30
     jr c,.retry
 .abort:
+    ld a,(stopping)
+    or a
+    jr nz,.drain
+    ld a,NERR_TIMEOUT
+    ld hl,stage_send
+    call log_status
+.drain:
     ; Both Ethernet backends cancel a pending send in CLOSE. The ESP
     ; backend requires one last identical SEND. Switching its documented
     ; slice to zero gives the parked AT parser its normal finite timeout.
@@ -457,10 +548,13 @@ send_tx:
 .result:
     ld hl,(send_count)
     or a
-    jr nz,.err
-    or a
+    jr nz,.failure
     sbc hl,de
     ret z
+    ld a,NERR_SEND
+.failure:
+    ld hl,stage_send
+    call transfer_error
 .err:
     scf
     ret
@@ -639,6 +733,8 @@ started: db 0
 idlepolls: db 0
 idle_started: db 0
 stopping: db 0
+recovery_count: db 0
+transport_fault: db 0
 readptr: dw 0
 available: dw 0
 empty: db 0
@@ -663,7 +759,15 @@ stage_load: db "Load driver #",0
 stage_caps: db "Driver capabilities #",0
 stage_init: db "Driver NETINIT/SETOPT #",0
 stage_ip: db "NET_IP #",0
-stage_listen: db "TCP LISTEN #",0
+stage_listen: db "Server TCP LISTEN #",0
+stage_recv: db "Server TCP RECV #",0
+stage_status: db "Server TCP STATUS #",0
+stage_close: db "Server TCP CLOSE #",0
+stage_send: db "Server TCP SEND #",0
+msg_rearmed: db "Listening again",13,10,0
+msg_stopped: db "Server stopped by keyboard.",13,10,0
+msg_failed: db "Server stopped: TCP recovery failed.",13,10,0
+msg_incomplete: db " (response incomplete)",13,10,0
 msgnet: db "Network unavailable: check NET, kit DLL and NETCFG/IFUP or NETUP.",13,10,0
 msgrootfail: db "Cannot open server root.",13,10,0
 help: db "WEBSRV [-root DIR] [-port 1..65535] [-ro] [-net AUTO|RTL|509B|ESP]",13,10,"       [-mode auto|unet]   Esc / Ctrl+C exits.",13,10,0

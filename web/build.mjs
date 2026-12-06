@@ -43,7 +43,9 @@ const elev = new Eleventy('src', 'dist', {
 await elev.write();
 
 const html = readFileSync('dist/index.html');
-const gz = gzipSync(html, { level: 9 }); // заголовок без MTIME — воспроизводимо
+// Для маленькой страницы меньший блок словаря иногда даёт более плотный gzip.
+const gz = [5, 6].map(memLevel => gzipSync(html, { level: 9, memLevel }))
+  .reduce((smallest, candidate) => candidate.length < smallest.length ? candidate : smallest);
 writeFileSync('dist/index.html.gz', gz);
 
 console.log(`dist/index.html     raw  ${html.length} байт (лимит ${LIMIT}, ${html.length <= LIMIT ? 'свободно ' + (LIMIT - html.length) : 'ПРЕВЫШЕНИЕ на ' + (html.length - LIMIT)})`);

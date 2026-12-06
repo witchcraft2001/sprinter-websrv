@@ -86,11 +86,13 @@ export function addFiles(files, items) {
 }
 
 // Операция следующая в общей очереди приёма и отправки.
-export function addDownload(path, entry) {
-  const j = { id: ++jid, download: true, path, orig: entry.name, name: entry.name,
-    size: entry.size, state: 'wait', sent: 0 };
-  jobs.push(j);
-  draw(j);
+export function addDownloads(path, entries) {
+  for (const entry of entries) {
+    const j = { id: ++jid, download: true, path, orig: entry.name, name: entry.name,
+      size: entry.size, state: entry.size > TRACK_DOWNLOAD ? 'native' : 'wait', sent: 0 };
+    jobs.push(j);
+    draw(j);
+  }
   api.kick();
 }
 
@@ -139,7 +141,10 @@ function draw(j) {
   j.els = null;
   if (progress) h += '<progress max=100></progress><small></small>';
   if (j.state === 'edit') h += '<input class=nm data-id="' + j.id + '" value="' + esc(j.name) + '" aria-label="Имя файла">';
-  for (const a of q.slice(1)) h += '<button data-a="' + a + '" data-id="' + j.id + '">' + LBL[a] + '</button>';
+  for (const a of q.slice(1)) {
+    h += a === 'direct' ? '<a class=dl download href="' + downloadUrl(j) + '">Скачать</a>'
+      : '<button data-a="' + a + '" data-id="' + j.id + '">' + LBL[a] + '</button>';
+  }
   row.innerHTML = h;
   if (progress) {
     j.els = { bar: row.querySelector('progress'), by: row.querySelectorAll('small')[1] };

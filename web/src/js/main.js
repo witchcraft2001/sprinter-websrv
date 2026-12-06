@@ -20,7 +20,19 @@ E.sh.onclick = e => {
   if (button) nav.sortBy(button);
 };
 
+E.all.onchange = () => nav.toggleSelection(E.all);
+E.b.onchange = e => { if (e.target.dataset.pick) nav.toggleSelection(e.target); };
+E.gets.onclick = () => {
+  const files = nav.selection();
+  if (files.length) queue.addDownloads(nav.curDir().path, files);
+};
+E.dels.onclick = () => {
+  const files = nav.selection();
+  if (files.length) openChange('batch', nav.uploadTarget(), files.map(e => e.name));
+};
+
 const actions = {
+  batch: ['Удалить выбранные файлы', 'Удалить', '', 'file', 'DELETE'],
   mkdir: ['Создать каталог', 'Создать', 'Каталог создан', 'dir', 'POST'],
   rmdir: ['Удалить каталог', 'Удалить', 'Каталог удалён', 'dir', 'DELETE'],
   rename: ['Переименовать файл', 'Переименовать', 'Файл переименован', 'file', 'PATCH'],
@@ -35,9 +47,10 @@ function openChange(action, dir, name = '') {
   const removing = method === 'DELETE';
   selected = { action, dir, name };
   E.ft.textContent = title;
-  E.fn.textContent = removing ? 'Удалить «' + name + '»?' : name || dir;
+  E.fn.textContent = action === 'batch' ? 'Удалить файлы (' + name.length + ')? ' + name.join(', ')
+    : removing ? 'Удалить «' + name + '»?' : name || dir;
   E.fe.hidden = removing;
-  E.fe.value = name;
+  E.fe.value = removing ? '' : name;
   E.fm.textContent = '';
   E.fa.textContent = label;
   E.fa.classList.toggle('danger', removing);
@@ -53,7 +66,7 @@ E.b.onclick = e => {
   const entry = dir && b && dir.entries.find(x => x.name === b.dataset.name);
   if (!entry) return;
   const action = b.dataset.file;
-  if (action === 'get') return queue.addDownload(dir.path, entry);
+  if (action === 'get') return queue.addDownloads(dir.path, [entry]);
   openChange(action, dir.path, entry.name);
 };
 E.fc.onclick = () => E.fd.close();
@@ -73,6 +86,16 @@ E.ff.onsubmit = async e => {
   E.fa.disabled = E.fc.disabled = E.fe.disabled = true;
   E.fm.textContent = 'Выполняется…';
   try {
+    if (action === 'batch') {
+      const results = await Promise.allSettled(name.map(file => api.change('file', 'DELETE', join(dir, file))));
+      const failed = name.filter((_, i) => results[i].status === 'rejected');
+      E.fd.close();
+      nav.noteDirty(dir);
+      api.kick();
+      say('Удалено: ' + (name.length - failed.length) + ' из ' + name.length
+        + (failed.length ? '. Не удалены: ' + failed.join(', ') : ''));
+      return;
+    }
     await api.change(resource, method, join(dir, action === 'mkdir' ? next : name), method === 'PATCH' ? next : null);
     E.fd.close();
     nav.noteDirty(dir);

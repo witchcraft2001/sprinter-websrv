@@ -678,7 +678,7 @@ serve_put:
     cp 30
     jp nc,err_timeout
     call refill
-    ret c
+    jp c,recv_dropped
     jr .body
 .write:
     push de

@@ -48,7 +48,8 @@ function machine(args, jobs, options = {}) {
   const fd = new Map(), replies = [], consoleLines = [];
   let cwd = 'C:\\BIN', search = [], pos = 0, offset = 0, packets = [], active;
   let pending = null, exit, ticks = 0, netCalls = 0, page = false, dll = false;
-  let minSP = 65535, bodyWritten = 0;
+  let minSP = 65535, bodyWritten = 0, netInits = 0, channel = 1, sendError = 0;
+  const rxErrors = new Map(Object.entries(options.rxErrors || {}).map(([job, code]) => [+job, code]));
   const full = name => (/^.:/.test(name) ? name : cwd + '\\' + name).replace(/\\$/, '').toUpperCase();
   mem[0xf000] = args.length;
   mem.write(args, 0xf001, 'ascii');
@@ -95,7 +96,7 @@ function machine(args, jobs, options = {}) {
           else dirs.delete(name());
           break;
         case 0x1d:
-          if (!dirs.has(name())) err(4);
+          if (!dirs.has(name()) || (pos === options.unavailableRootAt && name() === 'D:\\PUB')) err(4);
           else cwd = name();
           break;
         case 0x47: setstr(hl, 'C:\\BIN\\'); break;
@@ -161,27 +162,36 @@ function machine(args, jobs, options = {}) {
       assert.ok(dll); netCalls++; const fn = s.b; s.a = 0;
       switch (fn) {
         case 2: s.ix = 0x100; setDE(0x221); break;
-        case 3: case 4: case 17: case 18: case 19: break;
-        case 9: setDE(1); break;
+        case 3: netInits++; sendError = 0; break;
+        case 4: case 17: case 19: break;
+        case 18: channel = 1; break;
+        case 9: setDE(channel); break;
         case 7: {
           ticks++; assert.ok(de >= 0x8000 && de + s.ix <= 0xc000);
+          if (rxErrors.has(pos) || pos === options.deadAt) {
+            s.a = rxErrors.get(pos) || 1; rxErrors.delete(pos);
+            channel = 0; setDE(0); s.ix = 0; break;
+          }
           if (!active) {setDE(0); s.ix = 0; break;}
           const bytes = active.data;
           const room = offset < 110 ? (active.fragment || 11) : s.ix;
           const n = Math.min(s.ix, room, bytes.length - offset);
           bytes.copy(mem, de, offset, offset + n); offset += n;
+          channel = 10;
           if (!n || (active.fin && offset === bytes.length)) s.a = 7;
           setDE(n); s.ix = 0; break;
         }
         case 6: {
           assert.ok(de >= 0x8000 && de + s.ix <= 0xc000);
+          if (pos === options.sendErrorAt) sendError = 1;
+          if (sendError) {s.a = sendError; setDE(0); break;}
           const buf = Buffer.from(mem.subarray(de, de + s.ix));
           if (!pending) {pending = {de, n: s.ix, buf}; s.a = 15; setDE(0); break;}
           assert.equal(de, pending.de); assert.equal(s.ix, pending.n); assert.deepEqual(buf, pending.buf);
           pending = null; packets.push(buf); setDE(s.ix); break;
         }
         case 8:
-          replies.push(Buffer.concat(packets)); pos++; next(); break;
+          channel = 1; replies.push(Buffer.concat(packets)); pos++; next(); break;
         default: throw Error('unexpected UNET function ' + fn);
       }
     }
@@ -189,7 +199,7 @@ function machine(args, jobs, options = {}) {
   }
   assert.notEqual(exit, undefined, 'hung at ' + cpu.getState().pc.toString(16) + ' ' + consoleLines.join(''));
   assert.equal(fd.size, 0); assert.equal(cwd, 'C:\\BIN'); assert.ok(!page && !dll && !pending);
-  return {exit, files, replies, consoleLines, minSP, netCalls};
+  return {exit, files, replies, consoleLines, minSP, netCalls, netInits};
 }
 const args = '-root D:\\PUB';
 const data = crypto.randomBytes(4 * 1024 * 1024 + 17);
@@ -340,3 +350,37 @@ assert.equal(cancel.exit, 0);
 assert.ok(![...cancel.files.keys()].some(n => /WS....\.TMP|CANCEL$/.test(n)));
 console.log('Z80 EXE passed: 4 MiB+17 PUT/GET byte comparison, HEAD, empty files, UTF-8,');
 console.log('pagination, ETag, read-only, interrupts, short body, disk full, staged responses and adapter selection.');
+
+// A transient driver failure immediately after a successful upload must not
+// terminate the server before the browser's next directory request.
+for (const code of [1, 11]) {
+  const result = machine(args, [upload('/RECOVER.BIN', Buffer.from([42])), request('GET', list('/'))],
+    {rxErrors: {1: code}});
+  assert.equal(result.exit, 0, result.consoleLines.join(''));
+  assert.equal(result.netInits, 2);
+  assert.deepEqual(result.replies.map(reply => decode(reply).status), [201,200]);
+  assert.deepEqual(result.files.get('D:\\PUB\\RECOVER.BIN'), Buffer.from([42]));
+  assert.ok(result.consoleLines.includes('Server TCP RECV #'));
+}
+const saved = () => upload('/RECOVER.BIN', Buffer.from([42]));
+const listing = () => request('GET', list('/'));
+const disk = machine(args, [saved(), listing(), listing()], {unavailableRootAt: 1});
+assert.deepEqual(disk.replies.map(reply => decode(reply).status), [201,404,200]);
+assert.equal(disk.exit, 0);
+const dirList = request('GET', list('/DIR'));
+const relist = machine(args, [upload('/DIR/RECOVER.BIN', Buffer.from([42])), dirList, dirList], {sendErrorAt: 1});
+assert.equal(relist.exit, 0);
+assert.equal(relist.netInits, 2, relist.consoleLines.join(''));
+assert.match(relist.consoleLines.join(''), /GET DIR +Server TCP SEND #01\r\n200 OK \(response incomplete\)/);
+assert.equal(decode(relist.replies[0]).status, 201);
+const page = decode(relist.replies.at(-1));
+assert.equal(page.status, 200);
+assert.deepEqual(page.json().entries.map(({name, size}) => [name, size]), [['RECOVER.BIN', 1]]);
+assert.equal(Number(/Content-Length: (\d+)/.exec(page.head)[1]), page.body.length);
+assert.deepEqual(relist.files.get('D:\\PUB\\DIR\\RECOVER.BIN'), Buffer.from([42]));
+const dead = machine(args, [saved(), listing()], {deadAt: 1});
+assert.equal(dead.exit, 3);
+assert.equal(dead.netInits, 4);
+assert.match(dead.consoleLines.join(''), /Server stopped: TCP recovery failed/);
+assert.deepEqual(dead.files.get('D:\\PUB\\RECOVER.BIN'), Buffer.from([42]));
+console.log('Relist after PUT survives temporary receive, send and disk failures; persistent driver failure is logged.');

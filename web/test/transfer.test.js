@@ -96,8 +96,8 @@ test('в таблицу и дерево попадают все каталоги
     globalThis[key] = value;
     t.after(() => { globalThis[key] = old; });
   }
-  for (const key of ['t', 'n', 'tt', 'c', 'b', 'h', 'f', 'r', 'm', 'g', 'p', 'd', 'nd', 'pl', 'ds']) {
-    E[key] = { value: '', setAttribute() {} };
+  for (const key of ['t', 'n', 'tt', 'c', 'b', 'h', 'f', 'r', 'm', 'g', 'p', 'd', 'nd', 'pl', 'ds', 'all', 'bulk', 'dels', 'count']) {
+    E[key] = { value: '', setAttribute() {}, querySelectorAll: () => [] };
   }
   const cursors = [];
   const pending = [];
@@ -135,6 +135,7 @@ test('совпавшее имя остаётся прежним до выбор�
   const queue = await import('../src/js/queue.js');
   let row;
   const requests = [];
+  let reads = 0, failedReads = 0, size = 4;
   class Upload {
     upload = {};
     headers = {};
@@ -162,13 +163,22 @@ test('совпавшее имя остаётся прежним до выбор�
     globalThis[key] = value;
     t.after(() => { globalThis[key] = old; });
   }
-  for (const key of ['t', 'n', 'tt', 'c', 'b', 'h', 'f', 'm', 'g', 'p', 'd', 'nd', 'pl', 'ds']) {
-    E[key] = {value: '', setAttribute() {}};
+  for (const key of ['t', 'n', 'tt', 'c', 'b', 'h', 'f', 'm', 'g', 'p', 'd', 'nd', 'pl', 'ds', 'all', 'bulk', 'dels', 'count']) {
+    E[key] = {value: '', setAttribute() {}, querySelectorAll: () => []};
   }
   E.j = {querySelector: () => null, append: next => { row = next; }};
-  t.mock.method(globalThis, 'fetch', async () => ({ok: true, json: async () => ({
-    path: '/', writable: true, next: null, entries: [{name: 'KEEP.BIN', kind: 'file', size: 4}]
-  })}));
+  t.mock.method(globalThis, 'setTimeout', fn => fn());
+  t.mock.method(globalThis, 'fetch', async () => {
+    reads++;
+    if (failedReads === 2) {
+      failedReads--;
+      return {ok: true, json: async () => { throw new TypeError('Incomplete body'); }};
+    }
+    if (failedReads) { failedReads--; throw new TypeError('Network error'); }
+    return {ok: true, json: async () => ({
+      path: '/', writable: true, next: null, entries: [{name: 'KEEP.BIN', kind: 'file', size}]
+    })};
+  });
   api.initChannel({nav: nav.nav, job: queue.nextJob, transfer: queue.transfer, drain: nav.drain});
   nav.initNav();
   const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -183,9 +193,24 @@ test('совпавшее имя остаётся прежним до выбор�
   const first = requests[0];
   assert.equal(first.headers['X-Sprinter-Overwrite'], '1');
   assert.match(first.url, /KEEP\.BIN$/);
+  failedReads = 1;
+  size = 3;
   first.respond(200, {path: '/KEEP.BIN', size: 3});
   await tick();
   assert.match(row.innerHTML, /Готово/);
+  assert.equal(reads, 3);
+  assert.equal(requests.length, 1);
+  assert.equal(nav.curDir().entries[0].size, 3);
+
+  failedReads = 2;
+  nav.refresh();
+  await tick();
+  assert.equal(reads, 5);
+  assert.match(E.b.innerHTML, /KEEP\.BIN/);
+  assert.match(E.b.innerHTML, /Повторить/);
+  nav.refresh();
+  await tick();
+  assert.doesNotMatch(E.b.innerHTML, /Повторить/);
 
   queue.addFiles([new File(['d'], 'UNSEEN.BIN')]);
   const second = requests[1];
@@ -196,4 +221,108 @@ test('совпавшее имя остаётся прежним до выбор�
   action('saveas');
   assert.match(row.innerHTML, /aria-label="Имя файла"/);
   assert.equal(requests.length, 2);
+});
+
+test('групповые действия используют только отмеченные файлы', async t => {
+  const ids = 'all b bulk c count d dels ds f fa fc fd fe ff fm fn ft g gets h i j m n nd p pl r sh t tt';
+  let boxes = [];
+  class Element {
+    classList = { toggle() {} };
+    value = '';
+    set innerHTML(html) {
+      if (this.id !== 'b') return;
+      boxes = [...html.matchAll(/data-pick="([^"]+)" aria-label="[^"]+"( checked)?>/g)]
+        .map(([, pick, checked]) => ({ dataset: {pick}, checked: Boolean(checked) }));
+    }
+    querySelector() { return this.id ? null : {}; }
+    querySelectorAll(s) {
+      if (this.id !== 'b') return [{}, {}];
+      return s.endsWith(':checked') ? boxes.filter(b => b.checked) : boxes;
+    }
+    append() {}
+    replaceChildren() {}
+    replaceWith() {}
+    setAttribute() {}
+    showModal() { this.open = true; }
+    close() { this.open = false; }
+    focus() {}
+    click() {}
+    remove() {}
+  }
+  const elements = ids.split(' ').map(id => Object.assign(new Element(), {id}));
+  const downloads = [];
+  class Download {
+    open(method, url) { this.path = new URL(url,'http://sprinter').searchParams.get('path'); }
+    send() { downloads.push(this); }
+    getResponseHeader() { return '1'; }
+    complete() {
+      this.status = 200;
+      this.response = new Blob(['a']);
+      return this.onload();
+    }
+  }
+  let route;
+  const globals = {
+    document: { querySelectorAll: s => s === '[id]' ? elements : [],
+      createElement: () => new Element(), body: new Element() },
+    location: {hash: ''}, addEventListener: (_, fn) => { route = fn; }, XMLHttpRequest: Download
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const old = globalThis[key];
+    globalThis[key] = value;
+    t.after(() => { globalThis[key] = old; });
+  }
+  const files = ['ALPHA.BIN', 'BETA.BIN', 'OTHER.TXT'];
+  const deletes = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const path = new URL(url, 'http://sprinter').searchParams.get('path');
+    if (options.method === 'DELETE') {
+      deletes.push(path);
+      if (path === '/BETA.BIN') return {status: 403, json: async () => ({error: 'read_only'})};
+      files.splice(files.indexOf(path.slice(1)), 1);
+      return {status: 204};
+    }
+    return {ok: true, json: async () => ({
+      path, writable: path === '/', next: null,
+      entries: [{name: 'RO', kind: 'dir'}, ...files.map(name => ({name, kind: 'file', size: 1}))]
+    })};
+  });
+  t.mock.method(URL, 'createObjectURL', () => 'blob:fixture');
+  t.mock.method(globalThis, 'setTimeout', () => 0);
+  await import('../src/js/main.js');
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  await tick();
+  assert.equal(boxes.length, 3);
+  boxes[0].checked = true;
+  E.b.onchange({target: boxes[0]});
+  assert.equal(E.all.indeterminate, true);
+
+  E.f.value = '.BIN';
+  E.f.oninput();
+  E.all.checked = true;
+  E.all.onchange();
+  assert.equal(E.count.textContent, 'Выбрано: 2');
+  E.gets.onclick();
+  assert.deepEqual(downloads.map(x => x.path), ['/ALPHA.BIN']);
+  await downloads[0].complete();
+  await tick();
+  assert.deepEqual(downloads.map(x => x.path), ['/ALPHA.BIN', '/BETA.BIN']);
+  await downloads[1].complete();
+  await tick();
+
+  E.dels.onclick();
+  assert.match(E.fn.textContent, /ALPHA\.BIN, BETA\.BIN/);
+  E.fc.onclick();
+  assert.deepEqual(deletes, []);
+  E.dels.onclick();
+  await E.ff.onsubmit({preventDefault() {}});
+  await tick();
+  assert.deepEqual(deletes, ['/ALPHA.BIN', '/BETA.BIN']);
+  assert.match(E.g.textContent, /Удалено: 1 из 2.*BETA\.BIN/);
+
+  globalThis.location.hash = '#/RO';
+  route();
+  await tick();
+  assert.equal(E.bulk.hidden, true);
+  assert.equal(E.dels.disabled, true);
 });

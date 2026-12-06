@@ -9,28 +9,27 @@ export const err = (s, b) => {
     dir_not_empty: 'Каталог не пуст',
     not_found: 'Файл не найден',
     forbidden: 'Операция запрещена',
-    busy: 'Sprinter занят',
-    net: 'Сервер недоступен'
+    busy: 'Sprinter занят'
   }[b && b.error] || ('Ошибка HTTP ' + s));
   e.code = b && b.error;
   return e;
 };
 
-// GET /api/list; при 503 — один автоматический повтор по Retry-After или через 1 с
+// Для чтения каталога допустим один повтор при занятости или обрыве соединения.
 export async function list(path, cursor) {
   const q = new URLSearchParams({ path });
   if (cursor != null) q.set('cursor', cursor);
   for (let a = 0; ; a++) {
-    let r;
-    try { r = await fetch('/api/list?' + q, { cache: 'no-store' }); }
-    catch { throw err(0, { error: 'net' }); }
-    if (r.status === 503 && !a) {
-      const h = parseFloat(r.headers.get('Retry-After'));
-      await new Promise(z => setTimeout(z, h > 0 ? Math.min(h, 30) * 1e3 : 1e3));
-      continue;
+    const r = await fetch('/api/list?' + q, { cache: 'no-store' }).catch(() => null);
+    if (r?.ok) {
+      try { return await r.json(); }
+      catch (e) { if (e instanceof SyntaxError) throw Error('Некорректный ответ'); }
+    } else if (r && (r.status !== 503 || a)) {
+      throw err(r.status, await r.json().catch(() => 0));
     }
-    if (!r.ok) throw err(r.status, await r.json().catch(() => 0));
-    return r.json();
+    if (a) throw Error('Ответ не получен');
+    const h = r?.status === 503 && parseFloat(r.headers.get('Retry-After'));
+    await new Promise(z => setTimeout(z, h > 0 ? Math.min(h, 30) * 1e3 : 1e3));
   }
 }
 

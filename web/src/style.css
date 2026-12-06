@@ -5,7 +5,6 @@ header{background:#172630;color:#fff;border-bottom:3px solid #00b4f2}
 .bar{height:71px;display:flex;align-items:center;gap:22px}
 .bar svg{width:151px;height:auto}
 .bar span{border-left:1px solid #51606a;padding-left:20px;color:#ced8dd}
-.bar small{margin-left:auto;color:#d6e4eb}
 .wrap{display:grid;grid-template-columns:220px minmax(0,1fr);gap:30px;padding:32px 0}
 .cap,th{font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:#617381}
 .device{margin:17px 0 28px}
@@ -37,7 +36,7 @@ table{border-collapse:collapse;width:100%;text-align:left}
 th,td{padding:9px 16px;border-top:1px solid #e2e8eb}
 th{background:#f5f8f9;color:#566876}
 td{color:#62717c;font-size:13px}
-td:first-child{width:45%}
+td:nth-child(2){width:45%}
 .rn{font:600 14px ui-monospace,Menlo,monospace;color:#223745;display:inline-flex;align-items:center;gap:12px;overflow-wrap:anywhere}
 .rn .icon{width:24px;height:24px;color:#30758b;flex:none}
 .rn .folder{fill:#cfeef5;stroke:#167d99}
@@ -77,3 +76,10 @@ th button{padding:0;font:inherit;text-transform:inherit;color:inherit}
 th[aria-sort] button{color:#08566e}
 th[aria-sort=ascending] button::after{content:" ↑"}
 th[aria-sort=descending] button::after{content:" ↓"}
+
+.pick{width:1%}.pick input{margin:0;accent-color:#086d90}
+.toolbar[hidden]{display:none}
+#bulk{background:#eaf4f7}
+#g:not(:empty){margin:8px 16px;overflow-wrap:anywhere}
+#g:empty{display:none}
+#fn{max-height:32vh;overflow:auto}

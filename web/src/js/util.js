@@ -1,4 +1,5 @@
 // Общие помощники DOM, значки и форматирование
+import { t, lang } from './i18n.js';
 // До этого размера браузер хранит скачивание с индикатором в Blob.
 export const TRACK_DOWNLOAD = 64 * 1024 * 1024;
 
@@ -29,12 +30,17 @@ export const init = () => {
   document.querySelectorAll('[data-i]').forEach(n => n.innerHTML = icon(n.dataset.i));
 };
 
-export const kb = n => n < 1024 ? n + ' Б' : (n / 1024).toFixed(1).replace('.', ',') + ' КиБ';
+export const kb = n => n < 1024 ? n + ' ' + t('u.b')
+  : (n / 1024).toFixed(1).replace('.', t('u.dot')) + ' ' + t('u.kib');
 
-// Дата DSS локальная: "2026-12-05T10:15:00" -> "05.12.2026"
-export const fdate = m => m ? m.slice(8, 10) + '.' + m.slice(5, 7) + '.' + m.slice(0, 4) : '—';
+// Дата DSS остаётся локальной при смене языка.
+export const fdate = m => typeof m !== 'string' ? '—' : lang() === 'ru'
+  ? m.slice(8, 10) + '.' + m.slice(5, 7) + '.' + m.slice(0, 4) : m.slice(0, 10);
 
 export const join = (p, n) => (p === '/' ? '' : p) + '/' + n;
 
-// Важные смены состояния — в aria-live область
-export const say = t => { E.g.textContent = t; };
+// Формируем объявление в текущей локали, включая смену языка после операции.
+let notice;
+export const paintNotice = () => { E.g.textContent = notice?.() || ''; };
+export const say = format => { notice = format; paintNotice(); };
+export const silence = format => { if (format && notice === format) say(); };

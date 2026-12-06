@@ -1,5 +1,6 @@
 // Очередь передачи: выбор файлов, drop, имена 8.3/CP866, XHR PUT, прогресс, ошибки
 import { E, el, kb, join, say, esc, TRACK_DOWNLOAD } from './util.js';
+import { t, msg } from './i18n.js';
 import * as api from './api.js';
 import { curDir, uploadTarget, noteDirty, refresh } from './nav.js';
 
@@ -63,7 +64,7 @@ function suggest(name, path, self) {
 // Путь назначения и объект File фиксируются в момент добавления
 export function addFiles(files, items) {
   const target = uploadTarget();
-  if (!target) return say('Отправка недоступна');
+  if (!target) return say(msg('no.upload'));
   let dirs = 0;
   [...files].forEach((f, i) => {
     const it = items && items[i];
@@ -73,7 +74,7 @@ export function addFiles(files, items) {
     const existing = existingEntry(j.name, target);
     if (!nameOk(j.name)) {
       j.state = 'edit';
-      j.note = 'Имя не в формате 8.3';
+      j.note = msg('n.badname');
       j.name = suggest(j.name, target, j);
     } else if (existing) {
       j.state = existing.kind === 'file' ? 'conflict' : 'blocked';
@@ -81,7 +82,7 @@ export function addFiles(files, items) {
     jobs.push(j);
     draw(j);
   });
-  if (dirs) say('Выберите файлы внутри папки');
+  if (dirs) say(msg('pick.files'));
   if (jobs.length) api.kick();
 }
 
@@ -96,54 +97,56 @@ export function addDownloads(path, entries) {
   api.kick();
 }
 
-// Состояние: подпись и действия элемента
+// Действия для каждого состояния. Подписи вычисляются при отрисовке.
 const Q = {
-  wait: ['Ожидает', 'cancel'],
-  send: ['Отправка', 'cancel'],
-  get: ['Скачивание', 'cancel'],
-  save: ['Сохранение на Sprinter…', 'cancel'],
-  done: ['Готово', 'remove'],
-  cancel: ['Отменено', 'remove'],
-  skip: ['Пропущено', 'remove'],
-  edit: ['Уточните имя', 'ok', 'skip'],
-  conflict: ['Файл уже существует', 'overwrite', 'saveas', 'skip'],
-  blocked: ['Имя занято каталогом', 'saveas', 'skip'],
-  error: ['Ошибка', 'retry', 'skip'],
-  native: ['Скачать через браузер', 'direct', 'remove'],
-  check: ['Проверьте файл на Sprinter', 'reload', 'retry', 'skip']
-};
-const LBL = {
-  cancel: 'Отменить', skip: 'Пропустить', retry: 'Повторить',
-  overwrite: 'Перезаписать', saveas: 'Переименовать…', reload: 'Обновить список', remove: 'Убрать', ok: 'Передать'
+  wait: ['cancel'], send: ['cancel'], get: ['cancel'], save: ['cancel'],
+  done: ['remove'], cancel: ['remove'], skip: ['remove'], edit: ['ok', 'skip'],
+  conflict: ['overwrite', 'saveas', 'skip'], blocked: ['saveas', 'skip'],
+  error: ['retry', 'skip'], native: ['direct', 'remove'], check: ['reload', 'retry', 'skip']
 };
 
-const setState = (j, s, note, label) => {
+const setState = (j, s, note) => {
   j.state = s;
-  j.note = note || '';
-  j.label = label;
-  if (s !== 'send') say(j.name + ': ' + (label || Q[s][0]) + (j.note ? '. ' + j.note : ''));
+  j.note = note;
+  const { name } = j;
+  if (s !== 'send') say(() => name + ': ' + t('q.' + s) + (note ? '. ' + note() : ''));
   draw(j);
 };
 
-export const renderJobs = () => { if (!jobs.length) E.j.replaceChildren(el('span', 'Нет файлов в очереди', 'empty')); };
+export const renderJobs = () => { if (!jobs.length) E.j.replaceChildren(el('span', t('q.empty'), 'empty')); };
+
+// Перерисовка очереди после смены языка
+export const relocalize = () => {
+  for (const j of jobs) {
+    const draft = j.state === 'edit' && j.row?.querySelector('input');
+    const focused = document.activeElement === draft;
+    draw(j);
+    if (draft) {
+      const input = j.row.querySelector('input');
+      input.value = draft.value;
+      if (focused) input.focus();
+      input.setSelectionRange(draft.selectionStart, draft.selectionEnd, draft.selectionDirection);
+    }
+  }
+  renderJobs();
+};
 
 // Перерисовка только строки элемента — фокус и ввод в других строках не страдают
 function draw(j) {
   const emp = E.j.querySelector('.empty');
   if (emp) emp.remove();
   const row = el('article');
-  const q = Q[j.state];
   const progress = /^(send|get|save)$/.test(j.state);
   let h = '<span>' + (j.download ? esc(j.path) + ' → ' + esc(j.name) : esc(j.orig)
     + (j.name !== j.orig ? ' → ' + esc(j.name) : '') + ' → ' + esc(j.path)) + '</span>'
     + '<small' + (j.state === 'done' ? ' class=ok' : /^(error|check|conflict|blocked)$/.test(j.state) ? ' class=err' : '')
-    + '>' + (j.label || q[0]) + (j.note ? ' · ' + esc(j.note) : '') + '</small>';
+    + '>' + t('q.' + j.state) + (j.note ? ' · ' + esc(j.note()) : '') + '</small>';
   j.els = null;
   if (progress) h += '<progress max=100></progress><small></small>';
-  if (j.state === 'edit') h += '<input class=nm data-id="' + j.id + '" value="' + esc(j.name) + '" aria-label="Имя файла">';
-  for (const a of q.slice(1)) {
-    h += a === 'direct' ? '<a class=dl download href="' + downloadUrl(j) + '">Скачать</a>'
-      : '<button data-a="' + a + '" data-id="' + j.id + '">' + LBL[a] + '</button>';
+  if (j.state === 'edit') h += '<input class=nm data-id="' + j.id + '" value="' + esc(j.name) + '" aria-label="' + t('fn.aria') + '">';
+  for (const a of Q[j.state]) {
+    h += a === 'direct' ? '<a class=dl download href="' + downloadUrl(j) + '">' + t('a.get') + '</a>'
+      : '<button data-a="' + a + '" data-id="' + j.id + '">' + t('b.' + a) + '</button>';
   }
   row.innerHTML = h;
   if (progress) {
@@ -182,7 +185,7 @@ export function onQueue(t, isKey) {
 function confirmName(j, name) {
   name = name.trim();
   if (!nameOk(name)) {
-    j.note = 'Имя не в формате 8.3';
+    j.note = msg('n.badname');
     draw(j);
     return;
   }
@@ -229,14 +232,15 @@ function doGet(j) {
       } else progressEvent(j, e);
     };
     xhr.onabort = () => finish(j.direct ? 'native' : 'cancel');
-    xhr.onerror = () => finish('error', 'Соединение прервано');
+    xhr.onerror = () => finish('error', msg('e.conn'));
     xhr.onload = async () => {
       if (xhr.status !== 200) {
         const body = await xhr.response?.text().then(JSON.parse).catch(() => null);
-        return finish('error', api.err(xhr.status, body).message);
+        const error = api.err(xhr.status, body);
+        return finish('error', () => error.message);
       }
       const length = xhr.getResponseHeader('Content-Length');
-      if (length !== null && +length !== xhr.response.size) return finish('error', 'Файл получен не полностью');
+      if (length !== null && +length !== xhr.response.size) return finish('error', msg('e.partial'));
       const url = URL.createObjectURL(xhr.response);
       const a = el('a');
       a.href = url;
@@ -250,7 +254,7 @@ function doGet(j) {
     startProgress(j);
     setState(j, 'get');
     try { xhr.send(); }
-    catch { finish('error', 'Передача не началась'); }
+    catch { finish('error', msg('e.nostart')); }
   });
 }
 
@@ -274,10 +278,11 @@ function progressEvent(j, e) {
   patch(j);
 }
 
-const perSecond = rate => kb(Math.round(rate)) + '/с';
-const averageSpeed = (j, size) => size
-  ? 'Средняя ' + perSecond(size * 1000 / Math.max(1, performance.now() - j.started))
-  : '';
+const perSecond = rate => kb(Math.round(rate)) + t('u.ps');
+function averageSpeed(j, size) {
+  const rate = size * 1000 / Math.max(1, performance.now() - j.started);
+  return size ? () => t('avg', perSecond(rate)) : undefined;
+}
 
 function doPut(j) {
   return new Promise(res => {
@@ -304,12 +309,12 @@ function doPut(j) {
       setState(j, 'save');
     };
     xhr.onload = () => finish(() => onResponse(j, xhr, target));
-    xhr.onerror = () => finish(() => setState(j, 'check', 'Нет ответа сервера'));
-    xhr.onabort = () => finish(() => setState(j, 'check', 'Передача отменена'));
+    xhr.onerror = () => finish(() => setState(j, 'check', msg('e.noresp')));
+    xhr.onabort = () => finish(() => setState(j, 'check', msg('e.aborted')));
     startProgress(j);
     setState(j, 'send');
     try { xhr.send(j.file); }
-    catch { finish(() => setState(j, 'check', 'Передача не началась')); }
+    catch { finish(() => setState(j, 'check', msg('e.nostart'))); }
   });
 }
 
@@ -324,27 +329,28 @@ function onResponse(j, xhr, target) {
       j.file = null;
       noteDirty(j.path);
       setState(j, 'done', averageSpeed(j, j.size));
-    } else setState(j, 'check', 'Недостоверный ответ сервера');
+    } else setState(j, 'check', msg('e.badreply'));
     return;
   }
   const er = api.err(xhr.status, body);
+  const note = () => er.message;
   if (er.code === 'exists') return setState(j, 'conflict');
   if (er.code === 'not_file') return setState(j, 'blocked');
   if (er.code === 'invalid_name') {
     j.name = suggest(j.name, j.path, j);
-    return setState(j, 'edit', er.message);
+    return setState(j, 'edit', note);
   }
   if (er.code === 'read_only') {
     // Останавливаем остальные элементы в этот каталог до обновления прав
     for (const o of jobs) {
       if (o !== j && o.path === j.path && (o.state === 'wait' || o.state === 'edit')) {
         o.state = 'error';
-        o.note = er.message;
+        o.note = note;
         draw(o);
       }
     }
   }
-  setState(j, 'error', er.message);
+  setState(j, 'error', note);
 }
 
 // Прогресс: не чаще одного обновления строки за кадр, без пересборки экрана

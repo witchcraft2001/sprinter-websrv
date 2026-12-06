@@ -1,5 +1,6 @@
 // Навигация: hash-маршрут, список каталога, крошки, дерево, фильтр, пагинация
-import { E, icon, kb, fdate, join, say, esc, TRACK_DOWNLOAD } from './util.js';
+import { E, icon, kb, fdate, join, say, silence, esc, TRACK_DOWNLOAD } from './util.js';
+import { t, msg, lang } from './i18n.js';
 import * as api from './api.js';
 
 let cur;              // подтверждённый сервером каталог {path, writable, entries, next}
@@ -7,11 +8,14 @@ let gen = 0;          // поколение запросов навигации
 let pend = false;     // переход запрошен, но ещё не подтверждён ответом
 const roots = new Map(); // верхние каталоги отдельно для каждого диска
 let drives;
-const rootName = () => drives == null ? 'Корень' : 'Диски';
+let shownPath;
+let navNotice;
+const announce = format => { navNotice = format; say(format); };
+const rootName = () => drives == null ? t('root') : t('drives');
 const base = p => p[2] === ':' ? p.slice(0, 3) : '/';
 const title = p => p === '/' ? rootName() : p.split('/').pop();
 let moreErr = false;
-let listErr = '';
+let listErr;
 let retried = false;
 const selected = new Set();
 const dirty = new Set(); // каталоги, изменённые удачными PUT
@@ -20,6 +24,16 @@ export const curDir = () => cur;
 // Отправка возможна только в подтверждённый записываемый каталог
 export const uploadTarget = () => cur && cur.writable && !pend && !api.navPending() ? cur.path : null;
 export const noteDirty = p => dirty.add(p);
+
+// Смена языка обновляет текущий экран, включая ожидание и ошибки.
+export const relocalize = () => {
+  if (cur) {
+    E.c.innerHTML = crumbs(cur.path);
+    heading();
+    rows();
+  } else paintEmpty();
+  gate();
+};
 
 // Обновить изменённый список, затем дочитать страницы в свободном канале.
 export const drain = () => {
@@ -71,6 +85,19 @@ function parseHash() {
 }
 
 const W = '<tr><td colspan=6 class="'; // общий префикс служебной строки таблицы
+const listError = () => t('load.fail', listErr.message);
+const retryRow = () => W + 'err">' + esc(listError()) + ' <button data-r>' + t('retry') + '</button>';
+
+function paintEmpty() {
+  E.n.textContent = shownPath ? title(shownPath) : t('bad.addr');
+  E.tt.textContent = '';
+  E.c.innerHTML = shownPath ? crumbs(shownPath) : '';
+  E.t.innerHTML = tree(shownPath || '/');
+  E.f.placeholder = t('filter.name');
+  E.f.setAttribute('aria-label', E.f.placeholder);
+  E.b.innerHTML = !shownPath ? W + 'err">' + t('bad.path') + ' <button data-p="/">' + rootName() + '</button>'
+    : listErr ? retryRow() : W + '">' + t('loading');
+}
 
 // Единственный обработчик маршрута: крошки, папки, Back/Forward, обновление
 function route(rf) {
@@ -81,35 +108,28 @@ function route(rf) {
   if (!p) { // некорректный фрагмент: сообщение и ссылка на корень
     pend = false;
     cur = null;
-    E.n.textContent = 'Некорректный адрес';
-    E.tt.textContent = '';
-    E.c.textContent = '';
-    E.t.innerHTML = tree('/');
-    E.b.innerHTML = W + 'err">Путь в адресе недопустим. <button data-p="/">Корень</button>';
-    gate();
-    return;
+    shownPath = null;
+    silence(navNotice);
+    return relocalize();
   }
   if (!rf && (!cur || cur.path !== p)) E.f.value = '';
   const b = api.busy();
   pend = true;
   gate();
   api.requestNav({ path: p, gen: my });
-  if (b) say('Откроется после передачи');
+  if (b) announce(msg('open.after'));
 }
 
 // Выполняется планировщиком, когда канал свободен
 export async function nav(req) {
   if (req.more) return more(req);
   if (req.gen !== gen) return;
-  listErr = '';
+  listErr = null;
   pend = true;
   if (cur?.path !== req.path) {
     cur = null;
-    E.n.textContent = title(req.path);
-    E.tt.textContent = '';
-    E.c.innerHTML = crumbs(req.path);
-    E.t.innerHTML = tree(req.path);
-    E.b.innerHTML = W + '">Загрузка каталога…';
+    shownPath = req.path;
+    paintEmpty();
   }
   gate();
   let d;
@@ -117,20 +137,20 @@ export async function nav(req) {
   catch (e) {
     if (req.gen !== gen) return;
     pend = false;
-    const m = 'Не удалось загрузить каталог: ' + e.message;
-    listErr = W + 'err">' + esc(m) + ' <button data-r>Повторить</button>';
+    listErr = e;
     if (cur) rows();
-    else E.b.innerHTML = listErr;
+    else E.b.innerHTML = retryRow();
     gate();
-    say(m);
+    announce(() => t('load.fail', e.message));
     return;
   }
   // Применяем только ответ последнего поколения и запрошенного пути
-  if (req.gen !== gen || d.path !== req.path) return;
+  if (req.gen !== gen) return;
   pend = false;
   moreErr = false;
   drives = d.drives;
   cur = d;
+  silence(navNotice);
   dirty.delete(d.path);
   E.c.innerHTML = crumbs(cur.path);
   heading();
@@ -138,15 +158,13 @@ export async function nav(req) {
   gate();
   E.ds.textContent = cur.path;
 }
-
-
 async function more(req) {
   if (req.gen !== gen || !cur || !cur.next) return;
   const { path, next } = cur;
   let d;
   try {
     d = await api.list(path, next);
-    if (d.path !== path || d.next === next) throw Error();
+    if (d.next === next) throw Error();
   } catch (e) {
     if (req.gen !== gen) return;
     if (e.code === 'stale_cursor' && !retried) {
@@ -157,12 +175,13 @@ async function more(req) {
     moreErr = true;
     heading();
     rows();
-    say('Не удалось загрузить продолжение');
+    announce(msg('more.fail'));
     return;
   }
   if (req.gen !== gen) return;
   cur.entries = cur.entries.concat(d.entries);
   cur.next = d.next;
+  silence(navNotice);
   rows();
   heading();
 }
@@ -173,10 +192,10 @@ function heading() {
   E.t.innerHTML = tree(cur.path);
   E.n.textContent = title(cur.path);
   const k = dirs.length;
-  E.tt.textContent = cur.path === '/' && drives != null ? 'Дисков: ' + k : cur.next
-    ? 'Загружено записей: ' + cur.entries.length + (moreErr ? '' : ' · Дочитываю…')
-    : 'Каталогов: ' + k + ' · Файлов: ' + (cur.entries.length - k);
-  const ph = cur.next ? 'Фильтр по загруженным' : 'Фильтр по имени';
+  E.tt.textContent = cur.path === '/' && drives != null ? t('stat.drives', k) : cur.next
+    ? t('stat.loading', cur.entries.length) + (moreErr || listErr ? '' : t('stat.more'))
+    : t('stat.full', k, cur.entries.length - k);
+  const ph = cur.next ? t('filter.loaded') : t('filter.name');
   E.f.placeholder = ph;
   E.f.setAttribute('aria-label', ph);
 }
@@ -184,7 +203,7 @@ function heading() {
 const gate = () => {
   const no = !uploadTarget();
   E.p.disabled = E.d.disabled = E.nd.disabled = no;
-  E.pl.textContent = cur && !cur.writable ? 'Только чтение' : 'Отправить файлы';
+  E.pl.textContent = cur && !cur.writable ? t('e.read_only') : t('upload');
   selectionState();
 };
 
@@ -196,7 +215,7 @@ const crumbs = p => {
     h += ' / ' + (i + 1 === ps.length ? '<b>' + esc(s) + '</b>' : '<button data-p="' + esc(path) + '">' + esc(s) + '</button>');
   });
   if (drives) {
-    h += '<select aria-label="Диск"><option value="">Диски</option>';
+    h += '<select aria-label="' + t('drive') + '"><option value="">' + t('drives') + '</option>';
     for (const letter of drives) {
       const disk = esc(letter) + ':';
       h += '<option' + (base(p) === '/' + disk ? ' selected' : '') + '>' + disk + '</option>';
@@ -219,11 +238,18 @@ const tree = p => {
   return h;
 };
 
-const T = { EXE: 'Программа', MOD: 'Музыка', TXT: 'Текст', DAT: 'Данные' };
-const typeLabel = entry => entry.kind === 'dir' ? 'Каталог'
-  : T[entry.name.slice(entry.name.lastIndexOf('.') + 1).toUpperCase()] || 'Файл';
+const typeLabel = entry => entry.kind === 'dir' ? t('ty.dir')
+  : t('ty.' + entry.name.slice(entry.name.lastIndexOf('.') + 1).toUpperCase()) || t('ty.file');
 
-const compareText = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' }).compare;
+// Сравнение имён по правилам текущего языка; коллатор пересоздаётся при смене
+let collator, collatorLang;
+const compareText = (a, b) => {
+  if (collatorLang !== lang()) {
+    collator = new Intl.Collator(lang(), { numeric: true, sensitivity: 'base' });
+    collatorLang = lang();
+  }
+  return collator.compare(a, b);
+};
 let sortKey = 'name';
 let order = 1;
 export function sortBy(button) {
@@ -267,7 +293,7 @@ function selectionState() {
   E.all.indeterminate = count > 0 && count < total;
   E.bulk.hidden = !count;
   E.dels.disabled = !uploadTarget();
-  E.count.textContent = 'Выбрано: ' + count;
+  E.count.textContent = t('selected', count);
 }
 
 export function selection() {
@@ -287,19 +313,19 @@ export const rows = () => {
     const path = join(cur.path, e.name);
     const name = esc(e.name);
     h += '<tr><td class=pick>' + (dir ? '' : '<input type=checkbox data-pick="' + name
-      + '" aria-label="Выбрать ' + name + '"' + (selected.has(e.name) ? ' checked' : '') + '>')
+      + '" aria-label="' + t('pick', name) + '"' + (selected.has(e.name) ? ' checked' : '') + '>')
       + '<td>' + (dir
       ? '<button class=rn data-p="' + esc(path) + '">' + icon('folder')
       : '<span class=rn>' + icon('doc'))
       + esc(e.name) + (dir ? '</button>' : '</span>')
       + '<td class=type>' + typeLabel(e)
       + '<td>' + (dir ? '—' : kb(e.size))
-      + '<td class=date>' + fdate(e.mtime)
+      + '<td class=date>' + esc(fdate(e.mtime))
       + '<td class=action>' + actions(e, path);
   }
-  if (!n) h = W + '">' + (f ? 'Совпадений нет' : 'Каталог пуст');
-  if (listErr) h += listErr;
-  else if (moreErr) h += W + 'err">Продолжение списка не загружено. <button data-r="m">Повторить</button>';
+  if (!n) h = W + '">' + (f ? t('no.match') : t('empty.dir'));
+  if (listErr) h += retryRow();
+  else if (moreErr) h += W + 'err">' + t('more.row') + ' <button data-r="m">' + t('retry') + '</button>';
   E.b.innerHTML = h;
   selectionState();
 };
@@ -310,13 +336,13 @@ const fileButton = (action, label, name, glyph) =>
 
 function actions(e, path) {
   if (e.kind === 'dir') {
-    return cur.writable ? '<div class=file-actions>' + fileButton('rmdir', 'Удалить каталог', e.name, 'trash') + '</div>' : '';
+    return cur.writable ? '<div class=file-actions>' + fileButton('rmdir', t('d.rmdir'), e.name, 'trash') + '</div>' : '';
   }
   const get = e.size > TRACK_DOWNLOAD
     ? '<a class=dl href="/api/file?' + new URLSearchParams({ path })
-      + '" download="' + esc(e.name) + '" aria-label="Скачать ' + esc(e.name) + '" title="Скачать через браузер">' + icon('down') + '</a>'
-    : fileButton('get', 'Скачать', e.name, 'down');
+      + '" download="' + esc(e.name) + '" aria-label="' + t('a.get') + ' ' + esc(e.name) + '" title="' + t('a.browser') + '">' + icon('down') + '</a>'
+    : fileButton('get', t('a.get'), e.name, 'down');
   return '<div class=file-actions>' + get + (cur.writable
-    ? fileButton('rename', 'Переименовать', e.name, 'edit') + fileButton('delete', 'Удалить', e.name, 'trash')
+    ? fileButton('rename', t('a.rename'), e.name, 'edit') + fileButton('delete', t('a.delete'), e.name, 'trash')
     : '') + '</div>';
 }

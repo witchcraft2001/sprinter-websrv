@@ -3,6 +3,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { transfer } from '../src/js/queue.js';
 import { E } from '../src/js/util.js';
+import { setLang } from '../src/js/i18n.js';
+
+// Проверки исторически смотрят на русские подписи интерфейса
+setLang('ru');
 
 test('скорость и итог отображаются для PUT и GET', async t => {
   let now = 0;
@@ -55,7 +59,10 @@ test('скорость и итог отображаются для PUT и GET', 
   request.responseText = '{"path":"/UPLOAD/DATA.BIN","size":4096}';
   request.onload();
   await putDone;
-  assert.equal(put.note, 'Средняя 2,0 КиБ/с');
+  assert.match(put.row.innerHTML, /Средняя 2,0 КиБ\/с/);
+  setLang('en');
+  assert.equal(put.note(), 'Average 2.0 KiB/s');
+  setLang('ru');
 
   const get = { path: '/', name: 'COPY.BIN', orig: 'COPY.BIN', size: 4096, download: true };
   const getDone = transfer(get);
@@ -68,7 +75,54 @@ test('скорость и итог отображаются для PUT и GET', 
   await request.onload();
   await getDone;
   assert.equal(downloaded, 'COPY.BIN');
-  assert.equal(get.note, 'Средняя 2,0 КиБ/с');
+  assert.match(get.row.innerHTML, /Средняя 2,0 КиБ\/с/);
+});
+
+test('коды ошибок сервера показываются на языке интерфейса', async () => {
+  const api = await import('../src/js/api.js');
+  const body = { error: 'read_only', message: 'Серверный текст' };
+  const e = api.err(403, body);
+  assert.equal(e.code, 'read_only');
+  assert.equal(e.message, 'Только чтение');
+  setLang('en');
+  assert.equal(e.code, 'read_only');
+  assert.equal(e.message, 'Read-only');
+  // Неизвестный словарю код — текст сервера как есть
+  assert.equal(api.err(500, { error: 'strange', message: 'Server text' }).message, 'Server text');
+  assert.equal(api.err(500, { message: {unexpected: true} }).message, 'HTTP error 500');
+  setLang('ru');
+});
+
+test('язык восстанавливается из хранилища и обновляет атрибуты', async t => {
+  const { initI18n, lang } = await import('../src/js/i18n.js');
+  const oldDocument = globalThis.document;
+  const storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const values = new Map([['sprinter-lang', 'en']]);
+  const label = {dataset: {i18nAria: 'language'}, setAttribute(key, value) { this[key] = value; }};
+  const ru = {dataset: {lang: 'ru'}, setAttribute(key, value) { this[key] = value; }};
+  const en = {...ru, dataset: {lang: 'en'}};
+  globalThis.document = {documentElement: {}, querySelectorAll: q => ({
+    '[data-i18n-aria]': [label], '[data-lang]': [en, ru]
+  })[q] || []};
+  Object.defineProperty(globalThis, 'localStorage', {configurable: true, value: {
+    getItem: key => values.get(key), setItem: (key, value) => values.set(key, value)
+  }});
+  t.after(() => {
+    globalThis.document = oldDocument;
+    if (storage) Object.defineProperty(globalThis, 'localStorage', storage);
+    else delete globalThis.localStorage;
+    setLang('ru');
+  });
+  initI18n();
+  assert.equal(lang(), 'en');
+  assert.equal(label['aria-label'], 'Language');
+  ru.onclick();
+  assert.equal(document.documentElement.lang, 'ru');
+  assert.equal(ru['aria-pressed'], true);
+  assert.equal(en['aria-pressed'], false);
+  assert.equal(values.get('sprinter-lang'), 'ru');
+  setLang('constructor');
+  assert.equal(lang(), 'ru');
 });
 
 test('сортировка списка по столбцам с каталогами в начале', async () => {
@@ -179,6 +233,25 @@ test('диски в навигации видны только в режиме �
   await tick();
   assert.doesNotMatch(E.c.innerHTML, /<select/);
   assert.equal(nav.uploadTarget(), '/');
+
+  let rejectListing;
+  t.mock.method(globalThis, 'fetch', url => new Promise(resolve => {
+    paths.push(new URL(url, 'http://sprinter').searchParams.get('path'));
+    rejectListing = () => resolve({status: 404, json: async () => ({error: 'not_found'})});
+  }));
+  location.hash = '#/MISSING';
+  changeHash();
+  const count = paths.length;
+  setLang('en');
+  nav.relocalize();
+  assert.match(E.b.innerHTML, /Loading folder/);
+  rejectListing();
+  await tick();
+  assert.match(E.b.innerHTML, /File not found/);
+  setLang('ru');
+  nav.relocalize();
+  assert.match(E.b.innerHTML, /Файл не найден.*Повторить/);
+  assert.equal(paths.length, count);
 });
 
 test('совпавшее имя остаётся прежним до выбора перезаписи или переименования', async t => {
@@ -201,11 +274,14 @@ test('совпавшее имя остаётся прежним до выбор�
     }
   }
   const globals = {
-    document: {createElement: () => ({
-      replaceWith: next => { row = next; },
-      querySelector: () => ({}),
-      querySelectorAll: () => [{}, {}]
-    })},
+    document: {createElement: () => {
+      const input = {value: '', setSelectionRange() {}};
+      return {
+        replaceWith: next => { row = next; },
+        querySelector: s => s === 'input' ? input : {},
+        querySelectorAll: () => [{}, {}]
+      };
+    }},
     location: {hash: ''},
     addEventListener() {},
     XMLHttpRequest: Upload
@@ -260,9 +336,17 @@ test('совпавшее имя остаётся прежним до выбор�
   assert.equal(reads, 5);
   assert.match(E.b.innerHTML, /KEEP\.BIN/);
   assert.match(E.b.innerHTML, /Повторить/);
+  setLang('en');
+  nav.relocalize();
+  queue.relocalize();
+  assert.match(E.b.innerHTML, /No response received.*Retry/);
+  assert.match(row.innerHTML, /Done · Average/);
+  assert.equal(reads, 5);
+  setLang('ru');
   nav.refresh();
   await tick();
   assert.doesNotMatch(E.b.innerHTML, /Повторить/);
+  assert.equal(E.g.textContent, '');
 
   queue.addFiles([new File(['d'], 'UNSEEN.BIN')]);
   const second = requests[1];
@@ -272,6 +356,13 @@ test('совпавшее имя остаётся прежним до выбор�
   assert.match(row.innerHTML, /Перезаписать.*Переименовать/);
   action('saveas');
   assert.match(row.innerHTML, /aria-label="Имя файла"/);
+  row.querySelector('input').value = 'CUSTOM.BIN';
+  setLang('en');
+  queue.relocalize();
+  assert.match(row.innerHTML, /aria-label="File name"/);
+  assert.equal(row.querySelector('input').value, 'CUSTOM.BIN');
+  setLang('ru');
+  action('skip');
   assert.equal(requests.length, 2);
 });
 
@@ -364,6 +455,11 @@ test('групповые действия используют только от
 
   E.dels.onclick();
   assert.match(E.fn.textContent, /ALPHA\.BIN, BETA\.BIN/);
+  setLang('en');
+  assert.match(E.ft.textContent, /Delete selected files/);
+  assert.match(E.fn.textContent, /Delete files \(2\).*ALPHA\.BIN, BETA\.BIN/);
+  assert.equal(E.fd.open, true);
+  setLang('ru');
   E.fc.onclick();
   assert.deepEqual(deletes, []);
   E.dels.onclick();
@@ -371,6 +467,9 @@ test('групповые действия используют только от
   await tick();
   assert.deepEqual(deletes, ['/ALPHA.BIN', '/BETA.BIN']);
   assert.match(E.g.textContent, /Удалено: 1 из 2.*BETA\.BIN/);
+  setLang('en');
+  assert.match(E.g.textContent, /Deleted: 1 of 2.*BETA\.BIN/);
+  setLang('ru');
 
   globalThis.location.hash = '#/RO';
   route();

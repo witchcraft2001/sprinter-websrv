@@ -1,18 +1,19 @@
 // Запросы к API и единый планировщик канала:
 // приложение никогда не выполняет два запроса к Sprinter одновременно.
-// Подробные причины присылает сервер в message, здесь — запасные подписи.
-export const err = (s, b) => {
-  const e = Error(b && b.message || {
-    invalid_name: 'Недопустимое имя',
-    read_only: 'Только чтение',
-    exists: 'Имя занято',
-    dir_not_empty: 'Каталог не пуст',
-    not_found: 'Файл не найден',
-    forbidden: 'Операция запрещена',
-    busy: 'Sprinter занят'
-  }[b && b.error] || ('Ошибка HTTP ' + s));
-  e.code = b && b.error;
+// WEBSRV присылает только код error; message (если есть) — запасной вариант
+// для неизвестных кодов, известные коды показываются на языке интерфейса.
+import { msg, t } from './i18n.js';
+const problem = (format, code, status) => {
+  const e = Error();
+  Object.defineProperty(e, 'message', { get: format });
+  e.code = code;
+  e.status = status;
   return e;
+};
+export const err = (status, body) => {
+  const code = typeof body?.error === 'string' ? body.error : '';
+  const fallback = typeof body?.message === 'string' && body.message;
+  return problem(() => t('e.' + code) || fallback || t('e.http', status), code, status);
 };
 
 // Для чтения каталога допустим один повтор при занятости или обрыве соединения.
@@ -22,12 +23,15 @@ export async function list(path, cursor) {
   for (let a = 0; ; a++) {
     const r = await fetch('/api/list?' + q, { cache: 'no-store' }).catch(() => null);
     if (r?.ok) {
-      try { return await r.json(); }
-      catch (e) { if (e instanceof SyntaxError) throw Error('Некорректный ответ'); }
+      try {
+        const data = await r.json();
+        if (data?.path !== path || !Array.isArray(data.entries)) throw new SyntaxError();
+        return data;
+      } catch (e) { if (e instanceof SyntaxError) throw problem(msg('e.badjson')); }
     } else if (r && (r.status !== 503 || a)) {
       throw err(r.status, await r.json().catch(() => 0));
     }
-    if (a) throw Error('Ответ не получен');
+    if (a) throw problem(msg('e.nodata'));
     const h = r?.status === 503 && parseFloat(r.headers.get('Retry-After'));
     await new Promise(z => setTimeout(z, h > 0 ? Math.min(h, 30) * 1e3 : 1e3));
   }

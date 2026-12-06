@@ -5,6 +5,10 @@ header{background:#172630;color:#fff;border-bottom:3px solid #00b4f2}
 .bar{height:71px;display:flex;align-items:center;gap:22px}
 .bar svg{width:151px;height:auto}
 .bar span{border-left:1px solid #51606a;padding-left:20px;color:#ced8dd}
+.langs{margin-left:auto;display:flex;gap:2px}
+.langs button{font-size:19px;line-height:1;padding:6px;border-radius:5px;opacity:.45}
+.langs button:hover{opacity:.8}
+.langs button[aria-pressed=true]{opacity:1;background:#ffffff2a}
 .wrap{display:grid;grid-template-columns:220px minmax(0,1fr);gap:30px;padding:32px 0}
 th{font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:#617381}
 .queue small,.empty,.notice{color:#647480}
@@ -56,7 +60,7 @@ progress{accent-color:#086d90}
 .ok{color:#1d7a44}
 .err{color:#9b2c2c}
 @media(max-width:840px){.wrap{grid-template-columns:155px minmax(0,1fr);gap:16px}td,th{padding-inline:10px}.type{display:none}}
-@media(max-width:620px){.wrap{display:block;padding-top:15px}.sidebar{display:none}.bar{height:54px}.bar svg{width:106px}.bar span{font-size:12px;padding-left:10px}h1{font-size:28px}.upload{padding:9px;font-size:13px}.date{display:none}.toolbar{padding:8px}.search input{width:125px}}
+@media(max-width:620px){.wrap{display:block;padding-top:15px}.sidebar{display:none}.bar{height:54px}.bar svg{width:106px}.bar span{font-size:12px;padding-left:10px}.langs button{font-size:16px;padding:4px}h1{font-size:28px}.upload{padding:9px;font-size:13px}.date{display:none}.toolbar{padding:8px}.search input{width:125px}}
 
 .file-actions{display:flex;justify-content:flex-end;gap:3px}
 .file-actions .dl{padding:6px;border-radius:4px}

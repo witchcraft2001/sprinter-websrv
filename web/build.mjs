@@ -2,13 +2,15 @@
 import { rmSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
+import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
 import { Eleventy } from '@11ty/eleventy';
 
 const LIMIT = 12288; // жёсткий бюджет холодного старта, байты UTF-8
 const SVG_SHA256 = 'ca7ffcfb61ae927f3da34e0d28c53c9fe28047c83c9e9b028972df0e4353574a';
 
-process.chdir(new URL('.', import.meta.url).pathname); // web/
+const absWorkingDir = fileURLToPath(new URL('.', import.meta.url));
+process.chdir(absWorkingDir);
 
 rmSync('dist', { recursive: true, force: true });
 rmSync('.assets', { recursive: true, force: true });
@@ -24,12 +26,14 @@ if (sha !== SVG_SHA256 || svg.length !== 1736) {
 }
 
 await esbuild.build({
+  absWorkingDir,
   entryPoints: ['src/js/main.js'],
   bundle: true, minify: true, format: 'iife',
   charset: 'utf8', legalComments: 'none',
   outfile: '.assets/app.js', logLevel: 'silent'
 });
 await esbuild.build({
+  absWorkingDir,
   entryPoints: ['src/style.css'],
   bundle: true, minify: true,
   charset: 'utf8', legalComments: 'none',

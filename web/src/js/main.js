@@ -1,10 +1,18 @@
 // Точка входа: связывает планировщик, навигацию и очередь
-import { E, init, join, say } from './util.js';
+import { E, init, join, say, paintNotice } from './util.js';
+import { initI18n, onLang, t, msg } from './i18n.js';
 import * as api from './api.js';
 import * as nav from './nav.js';
 import * as queue from './queue.js';
 
 init();
+initI18n();
+onLang(() => {
+  nav.relocalize();
+  queue.relocalize();
+  paintNotice();
+  if (E.fd.open) paintDialog();
+});
 api.initChannel({ nav: nav.nav, job: queue.nextJob, transfer: queue.transfer, drain: nav.drain });
 nav.initNav();
 queue.renderJobs();
@@ -31,27 +39,38 @@ E.dels.onclick = () => {
 };
 
 const actions = {
-  batch: ['Удалить выбранные файлы', 'Удалить', '', 'file', 'DELETE'],
-  mkdir: ['Создать каталог', 'Создать', 'Каталог создан', 'dir', 'POST'],
-  rmdir: ['Удалить каталог', 'Удалить', 'Каталог удалён', 'dir', 'DELETE'],
-  rename: ['Переименовать файл', 'Переименовать', 'Файл переименован', 'file', 'PATCH'],
-  delete: ['Удалить файл', 'Удалить', 'Файл удалён', 'file', 'DELETE']
+  batch: ['a.delete', 'file', 'DELETE'],
+  mkdir: ['l.create', 'dir', 'POST'],
+  rmdir: ['a.delete', 'dir', 'DELETE'],
+  rename: ['a.rename', 'file', 'PATCH'],
+  delete: ['a.delete', 'file', 'DELETE']
 };
 
 // Диалог хранит исходный путь до завершения операции.
-let selected;
+let selected, feedback;
+function paintDialog() {
+  const { action, dir, name } = selected;
+  const [label, , method] = actions[action];
+  E.ft.textContent = t('d.' + action);
+  E.fa.textContent = t(label);
+  E.fn.textContent = action === 'batch' ? t('d.cbatch', name.length, name.join(', '))
+    : method === 'DELETE' ? t('d.cdel', name) : name || dir;
+  E.fm.textContent = feedback?.() || '';
+}
+
+function dialogMessage(format) {
+  feedback = format;
+  E.fm.textContent = feedback();
+}
+
 function openChange(action, dir, name = '') {
   if (!dir || nav.uploadTarget() !== dir) return;
-  const [title, label, , , method] = actions[action];
-  const removing = method === 'DELETE';
+  const removing = actions[action][2] === 'DELETE';
   selected = { action, dir, name };
-  E.ft.textContent = title;
-  E.fn.textContent = action === 'batch' ? 'Удалить файлы (' + name.length + ')? ' + name.join(', ')
-    : removing ? 'Удалить «' + name + '»?' : name || dir;
+  feedback = null;
   E.fe.hidden = removing;
   E.fe.value = removing ? '' : name;
-  E.fm.textContent = '';
-  E.fa.textContent = label;
+  paintDialog();
   E.fa.classList.toggle('danger', removing);
   E.fd.showModal();
   if (removing) E.fc.focus();
@@ -74,16 +93,16 @@ E.ff.onsubmit = async e => {
   e.preventDefault();
   if (E.fa.disabled) return;
   const { action, dir, name } = selected;
-  const [, , success, resource, method] = actions[action];
+  const [, resource, method] = actions[action];
   const removing = method === 'DELETE';
   const next = removing ? null : E.fe.value.trim();
   if (!removing && !queue.nameOk(next)) {
-    E.fm.textContent = 'Введите имя 8.3. Используйте до 8 символов до точки и до 3 после.';
+    dialogMessage(msg('d.badname'));
     return E.fe.focus();
   }
   if (method === 'PATCH' && next === name) return E.fd.close();
   E.fa.disabled = E.fc.disabled = E.fe.disabled = true;
-  E.fm.textContent = 'Выполняется…';
+  dialogMessage(msg('d.working'));
   try {
     if (action === 'batch') {
       const results = await Promise.allSettled(name.map(file => api.change('file', 'DELETE', join(dir, file))));
@@ -91,17 +110,17 @@ E.ff.onsubmit = async e => {
       E.fd.close();
       nav.noteDirty(dir);
       api.kick();
-      say('Удалено: ' + (name.length - failed.length) + ' из ' + name.length
-        + (failed.length ? '. Не удалены: ' + failed.join(', ') : ''));
+      say(() => t('deleted', name.length - failed.length, name.length,
+        failed.length ? t('delete.failed', failed.join(', ')) : ''));
       return;
     }
     await api.change(resource, method, join(dir, action === 'mkdir' ? next : name), method === 'PATCH' ? next : null);
     E.fd.close();
     nav.noteDirty(dir);
     api.kick();
-    say(success + ' · ' + (removing ? name : next));
+    say(() => t('ok.' + action) + ' · ' + (removing ? name : next));
   } catch (error) {
-    E.fm.textContent = error.code ? error.message : 'Сервер не подтвердил операцию. Проверьте список файлов.';
+    dialogMessage(error.status ? () => error.message : msg('d.fail'));
   } finally {
     E.fa.disabled = E.fc.disabled = E.fe.disabled = false;
   }

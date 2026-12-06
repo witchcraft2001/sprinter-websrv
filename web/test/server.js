@@ -396,14 +396,21 @@ export function createStand() {
   });
 }
 
-// Запуск: node test/server.js [--port N]
+// Запуск: node test/server.js [--port N] [--host H]
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const i = process.argv.indexOf('--port');
   const port = i > 0 ? +process.argv[i + 1] : 8710;
+  const hi = process.argv.indexOf('--host');
+  const host = hi > 0 ? process.argv[hi + 1] : '127.0.0.1';
+  if (!host || host.startsWith('--') || !Number.isInteger(port) || port < 0 || port > 65535) {
+    console.error('Использование: node test/server.js [--port N] [--host H]');
+    process.exit(1);
+  }
   const server = createStand();
-  server.listen(port, '127.0.0.1', () => {
+  server.listen(port, host, () => {
     const a = server.address();
-    console.log(`Стенд WEBSRV слушает: http://127.0.0.1:${a.port}/`);
+    const address = a.family === 'IPv6' ? `[${a.address}]` : a.address;
+    console.log(`Стенд WEBSRV слушает: http://${address}:${a.port}/`);
     console.log('Откройте адрес в браузере. Остановка — Ctrl+C.');
   });
 }

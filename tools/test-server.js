@@ -50,7 +50,8 @@ function machine(args, jobs, options = {}) {
   const fd = new Map(), replies = [], consoleLines = [], chdirs = [];
   let cwd = 'C:\\BIN', search = [], pos = 0, offset = 0, packets = [], active;
   let pending = null, exit, ticks = 0, netCalls = 0, page = false, dll = false;
-  let minSP = 65535, bodyWritten = 0, netInits = 0, channel = 1, sendError = 0;
+  let minSP = 65535, bodyWritten = 0, netInits = 0, channel = 1, sendError = 0, again = 0;
+  const writes = [], reads = [], sendsPerJob = [];
   const rxErrors = new Map(Object.entries(options.rxErrors || {}).map(([job, code]) => [+job, code]));
   const full = name => (/^.:/.test(name) ? name : cwd.replace(/\\$/, '') + '\\' + name)
     .replace(/(.{3,})\\$/, '$1').toUpperCase();
@@ -139,11 +140,13 @@ function machine(args, jobs, options = {}) {
         case 0x13: {
           const file = fd.get(s.a), buf = files.get(file.name);
           const n = Math.min(buf.length - file.at, de, 1231);
+          reads.push({name: file.name, at: file.at, n: de});
           buf.copy(mem, hl, file.at, file.at + n); file.at += n; setDE(n); break;
         }
         case 0x14: {
           const file = fd.get(s.a);
           if (active.diskFull) {err(10); break;}
+          writes.push({name: file.name, n: de});
           file.pieces.push(Buffer.from(mem.subarray(hl, hl + de))); bodyWritten += de; break;
         }
         case 0x0e: assert.ok(files.delete(name())); break;
@@ -190,12 +193,14 @@ function machine(args, jobs, options = {}) {
           if (pos === options.sendErrorAt) sendError = 1;
           if (sendError) {s.a = sendError; setDE(0); break;}
           const buf = Buffer.from(mem.subarray(de, de + s.ix));
-          if (!pending) {pending = {de, n: s.ix, buf}; s.a = 15; setDE(0); break;}
+          if (!pending) {pending = {de, n: s.ix, buf}; again = options.again || 1;}
+          if (again) {again--; s.a = 15; setDE(0); break;}
           assert.equal(de, pending.de); assert.equal(s.ix, pending.n); assert.deepEqual(buf, pending.buf);
           pending = null; packets.push(buf); setDE(s.ix); break;
         }
         case 8:
-          channel = 1; replies.push(Buffer.concat(packets)); pos++; next(); break;
+          channel = 1; replies.push(Buffer.concat(packets)); sendsPerJob.push(packets.length);
+          pos++; next(); break;
         default: throw Error('unexpected UNET function ' + fn);
       }
     }
@@ -203,7 +208,7 @@ function machine(args, jobs, options = {}) {
   }
   assert.notEqual(exit, undefined, 'hung at ' + cpu.getState().pc.toString(16) + ' ' + consoleLines.join(''));
   assert.equal(fd.size, 0); assert.equal(cwd, 'C:\\BIN'); assert.ok(!page && !dll && !pending);
-  return {exit, files, replies, consoleLines, chdirs, minSP, netCalls, netInits};
+  return {exit, files, replies, consoleLines, chdirs, minSP, netCalls, netInits, writes, reads, sendsPerJob};
 }
 const args = '-root D:\\PUB';
 const data = crypto.randomBytes(4 * 1024 * 1024 + 17);
@@ -349,6 +354,23 @@ assert.ok(recovery.consoleLines.includes(backup[0].split('\\').at(-1)));
 const roOverwrite = machine(args + ' -ro', [upload('/F1', newBytes, overwrite)]);
 assert.equal(decode(roOverwrite.replies[0]).status, 403);
 console.log('Overwrite confirmation, truncated PUT, disk full, failed publish/rollback and zero bytes verified.');
+// The upload reaches DSS in whole sectors from offset 0, each reply leaves in
+// one SEND, a download reads whole sectors, and a SEND that waits through
+// 600 resumes without an ACK is not abandoned.
+const sized = data.subarray(0, 100003);
+const io = machine(args, [upload('/IO.BIN', sized), request('GET', url('/IO.BIN'))], {again: 600});
+assert.deepEqual(io.replies.map(reply => decode(reply).status), [201, 200]);
+assert.deepEqual(io.files.get('D:\\PUB\\IO.BIN'), sized);
+assert.deepEqual(decode(io.replies[1]).body, sized);
+assert.equal(io.sendsPerJob[0], 1);
+const pieces = io.writes.filter(w => /WS....\.TMP$/.test(w.name)).map(w => w.n);
+assert.equal(pieces.reduce((a, b) => a + b), sized.length);
+assert.ok(pieces.slice(0, -1).every(n => n % 512 === 0 && n >= 3584), pieces.join());
+assert.ok(pieces.length <= Math.ceil(sized.length / 3584));
+const asked = io.reads.filter(r => r.name.endsWith('IO.BIN'));
+assert.ok(asked.every(r => r.n % 512 === 0 || r.at + r.n === sized.length), asked.map(r => r.n).join());
+assert.ok(!io.consoleLines.join('').includes('SEND #'));
+console.log('Whole-sector PUT writes and GET reads, one SEND per short reply, slow ACK tolerated.');
 const cancel = machine(args, [{data: upload('/CANCEL', data), abort: true}]);
 assert.equal(cancel.exit, 0);
 assert.ok(![...cancel.files.keys()].some(n => /WS....\.TMP|CANCEL$/.test(n)));

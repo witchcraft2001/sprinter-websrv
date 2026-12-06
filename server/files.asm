@@ -414,10 +414,18 @@ download:
     cp 'H'
     ret z
 .block:
+    ; Whole sectors fill the room behind the staged bytes: the first read
+    ; shares a SEND with the header and every later one starts on a sector.
+    ld hl,iosize
+    ld de,(outfill)
+    or a
+    sbc hl,de
+    ld l,0
+    res 0,h
+    ex de,hl
     ld hl,(remaining+2)
     ld a,h
     or l
-    ld de,quantum
     jr nz,.read
     ld hl,(remaining)
     ld a,h
@@ -428,7 +436,9 @@ download:
     jr nc,.read
     ld de,(remaining)
 .read:
-    ld hl,tx
+    ld hl,(outfill)
+    ld bc,iobuf
+    add hl,bc
     ld a,(fh)
     ld c,DSS_READ_FILE
     rst DSS
@@ -440,7 +450,10 @@ download:
     call consume
     pop bc
     ret c
-    call send_tx
+    ld hl,(outfill)
+    add hl,bc
+    ld (outfill),hl
+    call flush
     ret c
     jr .block
 ; Select an explicitly accepted gzip coding. An absent token, q=0 or
@@ -705,25 +718,43 @@ serve_put:
     jr z,.start
     ld hl,continue100
     call sendz
+    call nc,flush
     ret c
 .start:
+    ; The body collects in the whole I/O area, starting with the bytes that
+    ; came with the header. The temp file starts at offset 0 and gets whole
+    ; 512-byte sectors until the tail, so DSS never reads back a partial
+    ; sector to merge it, and one WRITE carries up to 4 KiB.
+    ld de,(available)
+    ld (bodyfill),de
+    ld a,d
+    or e
+    jr z,.counted
+    call consume
+    jp c,err_bad
+    ld bc,(bodyfill)
+    ld hl,(readptr)
+    ld de,iobuf
+    ldir                       ; readptr >= iobuf, so copying forward is safe
+.counted:
     call clock_start
     ld hl,0
     ld (bodypolls),hl
 .body:
     call key
     ret c
-    ld de,(available)
-    ld a,d
-    or e
-    jr nz,.write
     ld hl,(remaining)
     ld de,(remaining+2)
     ld a,h
     or l
     or d
     or e
-    jr z,.verify
+    jp z,.tail
+    ld hl,iosize-rxsegment
+    ld de,(bodyfill)
+    or a
+    sbc hl,de
+    jr c,.sectors              ; a whole segment no longer fits
     ld hl,(bodypolls)
     inc hl
     ld (bodypolls),hl
@@ -733,24 +764,69 @@ serve_put:
     call elapsed
     cp 30
     jp nc,err_timeout
-    call refill
+    ld de,(bodyfill)
+    ld hl,iosize
+    or a
+    sbc hl,de
+    push hl
+    pop ix                     ; IX = room
+    ld hl,iobuf
+    add hl,de
+    ex de,hl
+    call refill_at
     jp c,recv_dropped
-    jr .body
-.write:
-    push de
+    ld de,(available)
+    ld a,d
+    or e
+    jr z,.body
     call consume
-    pop de
     jp c,err_bad
-    ld hl,(readptr)
+    ld hl,(bodyfill)
+    ld de,(available)
+    add hl,de
+    ld (bodyfill),hl
+    ld hl,0
+    ld (bodypolls),hl
+    call clock_start
+    jr .body
+.sectors:
+    ; More than iosize-rxsegment bytes are here: at least seven sectors.
+    ld de,(bodyfill)
+    ld e,0
+    res 0,d
+    push de
+    ld hl,iobuf
+    ld a,(fh)
+    ld c,DSS_WRITE
+    rst DSS
+    pop bc
+    jp c,disk_error
+    ld hl,(bodyfill)
+    or a
+    sbc hl,bc
+    ld (bodyfill),hl
+    ld a,h
+    or l
+    jr z,.moved
+    push hl
+    ld hl,iobuf
+    add hl,bc
+    pop bc
+    ld de,iobuf
+    ldir                       ; the tail is shorter than what was written
+.moved:
+    call clock_start
+    jp .body
+.tail:
+    ld de,(bodyfill)
+    ld a,d
+    or e
+    jr z,.verify
+    ld hl,iobuf
     ld a,(fh)
     ld c,DSS_WRITE
     rst DSS
     jp c,disk_error
-    ld hl,0
-    ld (available),hl
-    ld (bodypolls),hl
-    call clock_start
-    jr .body
 .verify:
     call close_file
     jp c,disk_error
@@ -994,6 +1070,7 @@ backup_warning: db "Original retained as ",0
 cleanup_warning: db "DSS cleanup failed",13,10,0
 diskmsg: db "DSS file error #",0
 bodypolls: dw 0
+bodyfill: dw 0
 remaining: dd 0
 mime: dw 0
 fh: db 0

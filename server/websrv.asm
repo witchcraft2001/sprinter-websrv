@@ -243,7 +243,10 @@ listen_loop:
 .client:
     xor a
     ld (recovery_count),a
+    ld hl,0
+    ld (outfill),hl
     call request
+    call nc,flush              ; the staged end of the reply
     push af
     ld hl,(laststatus)
     ld a,h
@@ -444,12 +447,16 @@ net:
 .ok: or a
     ret
 refill:
+    ld de,rx
+    ld ix,quantum
+; DE = WIN2 buffer, IX = its room. Out: available bytes at readptr = DE.
+refill_at:
+    ld (readptr),de
+    ld (rxroom),ix
     ld a,(peer_eof)
     or a
     jr nz,.closed
     xor a
-    ld de,rx
-    ld ix,quantum
     ld iy,40
     ld b,UNET_FN_RECV
     call net
@@ -466,7 +473,7 @@ refill:
     ld a,ixl
     and UNET_RXF_LOST
     jr nz,.lost
-    ld hl,quantum
+    ld hl,(rxroom)
     or a
     sbc hl,de
     jr c,.lost
@@ -475,8 +482,6 @@ refill:
     ld de,0
 .intact:
     ld (available),de
-    ld hl,rx
-    ld (readptr),hl
     or a
     ret
 .lost:
@@ -487,27 +492,81 @@ refill:
 .err:
     scf
     ret
-; Only WIN2 buffers can cross the DLL boundary. Copy text out of scratch;
-; disk reads go directly to tx. One SEND owns its bytes until it returns.
+; Only WIN2 buffers can cross the DLL boundary. A reply is staged in iobuf
+; behind the bytes already there and goes out when iobuf is full or at
+; flush, so its header shares a SEND (one round trip) with the body. Disk
+; reads go straight into iobuf. One SEND owns iobuf until it returns.
+; HL = source, BC = length. CF on a failed SEND.
 send:
     ld a,b
     or c
     ret z
     push bc
-    ld de,tx
-    ldir
+    ex de,hl                   ; DE = source
+    ld hl,iosize
+    ld bc,(outfill)
+    or a
+    sbc hl,bc                  ; HL = room, never 0 after a full flush
     pop bc
-send_tx:
+    push bc
+    or a
+    sbc hl,bc
+    jr nc,.fits
+    add hl,bc
+    ld b,h
+    ld c,l                     ; BC = room
+.fits:
+    pop hl
+    or a
+    sbc hl,bc
+    push hl                    ; length still to stage
+    ld hl,(outfill)
+    push hl
+    add hl,bc
+    ld (outfill),hl
+    pop hl
+    push bc
+    ld bc,iobuf
+    add hl,bc
+    pop bc
+    ex de,hl                   ; HL = source, DE = staging position
+    ldir
+    ex (sp),hl                 ; save the source, HL = length left
+    push hl
+    ld hl,(outfill)
+    ld de,iosize
+    or a
+    sbc hl,de
+    jr nz,.more
+    call flush
+    jr c,.failed
+.more:
+    pop bc
+    pop hl
+    jr send
+.failed:
+    pop bc
+    pop hl
+    ret
+; Send the staged bytes. CF on failure; the staging is empty either way.
+flush:
+    ld bc,(outfill)
+    ld a,b
+    or c
+    ret z
+    ld hl,0
+    ld (outfill),hl
+send_tx:                       ; BC bytes at iobuf
     call key
     ret c
     ld (send_count),bc
     ld hl,65535
     ld (ackprefix),hl
-    xor a
-    ld (stallpolls),a
+    ld hl,0
+    ld (stallpolls),hl
 .retry:
     ld ix,(send_count)
-    ld de,tx
+    ld de,iobuf
     xor a
     ld b,UNET_FN_SEND
     call net
@@ -518,17 +577,28 @@ send_tx:
     sbc hl,de
     jr z,.stalled
     ld (ackprefix),de
-    xor a
-    ld (stallpolls),a
+    ld hl,0
+    ld (stallpolls),hl
     call clock_start
 .stalled:
+    ; A sliced SEND returns after every segment and receive step, which
+    ; is about a millisecond on RTL. Keyboard and clock are checked on
+    ; every 16th resume. The peer gets stallsecs without any new ACK, far
+    ; beyond a DLL retransmission; the poll bound only covers a clock
+    ; that does not advance.
+    ld hl,(stallpolls)
+    inc hl
+    ld (stallpolls),hl
+    ld a,l
+    and 15
+    jr nz,.retry
     call key
     jr c,.abort
-    ld hl,stallpolls
-    inc (hl)
-    jr z,.abort
+    ld a,h
+    cp high stallbound
+    jr nc,.abort
     call elapsed
-    cp 30
+    cp stallsecs
     jr c,.retry
 .abort:
     ld a,(stopping)
@@ -551,7 +621,7 @@ send_tx:
     ld b,UNET_FN_SETOPT
     call net
     ld ix,(send_count)
-    ld de,tx
+    ld de,iobuf
     xor a
     ld b,UNET_FN_SEND
     call net
@@ -573,36 +643,11 @@ send_tx:
 .err:
     scf
     ret
-; HL=address, BC=size. May span several network buffers.
-send_range:
-    ld a,b
-    or c
-    ret z
-    ld de,quantum
-    push hl
-    ld h,b
-    ld l,c
-    or a
-    sbc hl,de
-    jr nc,.full
-    pop hl
-    jp send
-.full:
-    ex (sp),hl
-    push hl
-    ld bc,quantum
-    call send
-    pop hl
-    pop bc
-    ret c
-    ld de,quantum
-    add hl,de
-    jr send_range
 sendz:
     push hl
     call strlen
     pop hl
-    jp send_range
+    jp send
 key:
     push hl,bc,de
     ld c,DSS_SCANKEY
@@ -741,6 +786,20 @@ puts:
     include "libman13.asm"
 
 quantum equ 2144
+; rx and tx are one I/O area. A request is parsed out of rx before the first
+; reply byte is staged, so the reply and a PUT body may use all of it.
+iobuf equ rx
+iosize equ 2*quantum
+; The command line is parsed before the first network call.
+cmd equ iobuf
+    assert iosize >= 256
+; UNETRTL receive MSS. With less room left the next segment would be split,
+; so a PUT body is written out first.
+rxsegment equ 536
+; SEND without a new ACK gives up after stallsecs, the body idle limit of
+; specs.md section 4, or after stallbound resumes if the clock stands still.
+stallsecs equ 30
+stallbound equ #8000
 ; WIN1 scratch. Headers/list share lifetime but use distinct memory so that
 ; parsed HTTP field pointers survive construction of the response.
 headers equ #4000
@@ -758,7 +817,9 @@ reshead equ authority+264
 sliced: db 0
 send_count: dw 0
 ackprefix: dw 0
-stallpolls: db 0
+stallpolls: dw 0
+outfill: dw 0
+rxroom: dw 0
 handle: dw 0
 driver: dw 0
 port: dw 8080
@@ -813,7 +874,7 @@ msg_incomplete: db " (response incomplete)",13,10,0
 msgnet: db "Network unavailable: check NET, kit DLL and NETCFG/IFUP or NETUP.",13,10,0
 msgrootfail: db "Cannot open server root.",13,10,0
 help: db "WEBSRV [-root DIR] [-port 1..65535] [-ro] [-net AUTO|RTL|509B|ESP]",13,10,"       [-mode auto|unet]   Esc / Ctrl+C exits.",13,10,0
-cmd: ds 256,0
 rx: ds quantum,0
 tx: ds quantum,0
+    assert tx == rx+quantum
     assert $ < #bc00

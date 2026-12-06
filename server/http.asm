@@ -300,7 +300,7 @@ dispatch:
     ld hl,(clval)
     ld a,h
     or l
-    jr z,.root
+    jr z,.route
     call parse_num
     jr nc,.lengthok
     ld a,(numoverflow)
@@ -310,10 +310,6 @@ dispatch:
 .lengthok:
     ld (length32),hl
     ld (length32+2),de
-.root:
-    ld hl,root
-    call setcwd
-    jp c,disk_error
 .route:
     ld hl,(target)
     ld de,slash
@@ -377,6 +373,14 @@ dispatch:
     jp c,err_bad
     ld (reqcursor),de
 .validated:
+    ld a,(multi_drive)
+    or a
+    jr z,.convert
+    ld hl,(pathbuf)
+    ld de,'/'
+    sbc hl,de
+    jp z,serve_drives
+.convert:
     call path_to_dss
     jr nc,.validname
     ld a,(method)
@@ -386,6 +390,19 @@ dispatch:
     jp z,err_name
     jp err_path
 .validname:
+    ld hl,root
+    ld a,(multi_drive)
+    or a
+    jr z,.setroot
+    ld a,(hl)
+    ld hl,drive_letters
+    ld bc,4
+    cpir
+    jp nz,err_missing
+    ld hl,root
+.setroot:
+    call setcwd
+    jp c,disk_error
     ld hl,diskpath
     call log_request
     ld a,(resource)

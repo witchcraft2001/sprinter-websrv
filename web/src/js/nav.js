@@ -1,11 +1,15 @@
 // Навигация: hash-маршрут, список каталога, крошки, дерево, фильтр, пагинация
-import { E, icon, kb, fdate, join, say, esc, title, TRACK_DOWNLOAD } from './util.js';
+import { E, icon, kb, fdate, join, say, esc, TRACK_DOWNLOAD } from './util.js';
 import * as api from './api.js';
 
 let cur;              // подтверждённый сервером каталог {path, writable, entries, next}
 let gen = 0;          // поколение запросов навигации
 let pend = false;     // переход запрошен, но ещё не подтверждён ответом
-let roots = null;     // известные каталоги корня (из уже полученных страниц)
+const roots = new Map(); // верхние каталоги отдельно для каждого диска
+let drives;
+const rootName = () => drives == null ? 'Корень' : 'Диски';
+const base = p => p[2] === ':' ? p.slice(0, 3) : '/';
+const title = p => p === '/' ? rootName() : p.split('/').pop();
 let moreErr = false;
 let listErr = '';
 let retried = false;
@@ -27,7 +31,7 @@ export const drain = () => {
 
 export const go = p => { location.hash = '#' + p.split('/').map(encodeURIComponent).join('/'); };
 export const refresh = () => route(1);
-export const loadMore = () => {
+const loadMore = () => {
   if (cur?.next) {
     moreErr = retried = false;
     heading();
@@ -38,6 +42,7 @@ export const loadMore = () => {
 
 export const initNav = () => {
   addEventListener('hashchange', () => route(0));
+  E.c.onchange = e => go('/' + e.target.value);
   // Единая делегация: крошки, дерево и каталоги таблицы ведут по data-p,
   // «Повторить» — data-r (пустой — обновление, «m» — дочитать страницу)
   document.onclick = e => {
@@ -60,7 +65,7 @@ function parseHash() {
     let d;
     try { d = decodeURIComponent(s); } catch { return 0; }
     if (!d || d === '.' || d === '..' || /[/\\\x00-\x1f\x7f]/.test(d)) return 0;
-    out.push(d);
+    out.push(!out.length && /^[c-f]:$/i.test(d) ? d.toUpperCase() : d);
   }
   return '/' + out.join('/');
 }
@@ -78,7 +83,6 @@ function route(rf) {
     cur = null;
     E.n.textContent = 'Некорректный адрес';
     E.tt.textContent = '';
-    E.m.hidden = true;
     E.c.textContent = '';
     E.t.innerHTML = tree('/');
     E.b.innerHTML = W + 'err">Путь в адресе недопустим. <button data-p="/">Корень</button>';
@@ -107,7 +111,6 @@ export async function nav(req) {
     E.t.innerHTML = tree(req.path);
     E.b.innerHTML = W + '">Загрузка каталога…';
   }
-  E.m.hidden = true;
   gate();
   let d;
   try { d = await api.list(req.path); }
@@ -126,7 +129,8 @@ export async function nav(req) {
   if (req.gen !== gen || d.path !== req.path) return;
   pend = false;
   moreErr = false;
-  cur = { path: d.path, writable: !!d.writable, entries: d.entries, next: d.next };
+  drives = d.drives;
+  cur = d;
   dirty.delete(d.path);
   E.c.innerHTML = crumbs(cur.path);
   heading();
@@ -164,17 +168,17 @@ async function more(req) {
 }
 
 function heading() {
-  if (cur.path === '/') roots = cur.entries.filter(e => e.kind === 'dir').map(e => e.name);
+  const dirs = cur.entries.filter(e => e.kind === 'dir');
+  if (cur.path === base(cur.path)) roots.set(cur.path, dirs.map(e => e.name));
   E.t.innerHTML = tree(cur.path);
   E.n.textContent = title(cur.path);
-  const k = cur.entries.filter(e => e.kind === 'dir').length;
-  E.tt.textContent = cur.next
+  const k = dirs.length;
+  E.tt.textContent = cur.path === '/' && drives != null ? 'Дисков: ' + k : cur.next
     ? 'Загружено записей: ' + cur.entries.length + (moreErr ? '' : ' · Дочитываю…')
     : 'Каталогов: ' + k + ' · Файлов: ' + (cur.entries.length - k);
   const ph = cur.next ? 'Фильтр по загруженным' : 'Фильтр по имени';
   E.f.placeholder = ph;
   E.f.setAttribute('aria-label', ph);
-  E.m.hidden = !moreErr;
 }
 
 const gate = () => {
@@ -185,12 +189,20 @@ const gate = () => {
 };
 
 const crumbs = p => {
-  let h = '<button data-p="/">Корень</button>', path = '/';
+  let h = '<button data-p="/">' + rootName() + '</button>', path = '/';
   const ps = p.split('/').filter(Boolean);
   ps.forEach((s, i) => {
     path = join(path, s);
     h += ' / ' + (i + 1 === ps.length ? '<b>' + esc(s) + '</b>' : '<button data-p="' + esc(path) + '">' + esc(s) + '</button>');
   });
+  if (drives) {
+    h += '<select aria-label="Диск"><option value="">Диски</option>';
+    for (const letter of drives) {
+      const disk = esc(letter) + ':';
+      h += '<option' + (base(p) === '/' + disk ? ' selected' : '') + '>' + disk + '</option>';
+    }
+    h += '</select>';
+  }
   return h;
 };
 
@@ -200,10 +212,10 @@ const tree = p => {
     return '<button class="tree' + (ch ? ' child' : '') + (on ? ' active' : '') + '" data-p="' + esc(q) + '">'
       + (ch ? icon('folder') : '') + esc(label) + '</button>';
   };
-  let h = mk('Корень', '/');
-  let tops = roots;
-  if (!tops && p !== '/') tops = [p.split('/')[1]];
-  for (const d of tops || []) h += mk(d, '/' + d, 1);
+  const root = base(p);
+  let h = mk(title(root), root);
+  const tops = roots.get(root) || (p === root ? [] : [p.split('/')[root === '/' ? 1 : 2]]);
+  for (const d of tops) h += mk(d, join(root, d), 1);
   return h;
 };
 

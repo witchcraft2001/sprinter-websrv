@@ -6,6 +6,32 @@ path_to_dss:
     cp '/'
     jr nz,.bad
     inc hl
+    ld a,(multi_drive)
+    or a
+    jr z,.relative
+    ; A drive letter is part of the public path, never a global selection.
+    ld a,(hl)
+    and #df
+    cp 'C'
+    jr c,.bad
+    cp 'G'
+    jr nc,.bad
+    ld (root),a
+    inc hl
+    ld a,(hl)
+    cp ':'
+    jr nz,.bad
+    inc hl
+    ld a,(hl)
+    or a
+    jr z,.relative
+    cp '/'
+    jr nz,.bad
+    inc hl
+    ld a,(hl)
+    or a
+    jr z,.bad
+.relative:
     ld de,diskpath
     ld a,(hl)
     or a

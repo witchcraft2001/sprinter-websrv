@@ -42,6 +42,8 @@ run: image
 .PHONY: FORCE
 FORCE:
 
-.PHONY: test-mame
+.PHONY: test-mame test-mame-drives
 test-mame: image
 	python3 tools/test-mame.py
+test-mame-drives: image
+	python3 tools/test-mame.py --drives

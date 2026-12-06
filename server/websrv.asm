@@ -40,11 +40,18 @@ start:
     call getcwd
     jp c,fail
     ld hl,(rootopt)
+    ld a,h
+    or l
+    jr nz,.fixed_root
+    call scan_drives
+    jr .appdir
+.fixed_root:
     call setcwd
     jp c,root_fail
     ld hl,root
     call getcwd
     jp c,root_fail
+.appdir:
     ld hl,appdir
     ld bc,#0147
     rst DSS
@@ -158,8 +165,16 @@ start:
     ld hl,authority
     call puts
     ld hl,msgroot
+    ld de,root
+    ld a,(multi_drive)
+    or a
+    jr z,.show_root
+    ld hl,msgdrives
+    ld de,drive_letters
+.show_root:
+    push de
     call puts
-    ld hl,root
+    pop hl
     call puts
     ld hl,msgrw
     ld a,(readonly)
@@ -659,6 +674,31 @@ setcwd:
     ld c,DSS_CHDIR
     rst DSS
     ret
+; Probe only hard disk letters, keeping the shell's original path for exit.
+scan_drives:
+    ld hl,#5c3a
+    ld (root+1),hl
+    xor a
+    ld (root+3),a
+    inc a
+    ld (multi_drive),a
+    ld de,drive_letters
+    ld a,'C'
+.next:
+    ld (root),a
+    ld hl,root
+    push de
+    call setcwd
+    pop de
+    ld a,(root)
+    jr c,.skip
+    ld (de),a
+    inc de
+.skip:
+    inc a
+    cp 'G'
+    jr nz,.next
+    ret
 log_request:
     push hl
     ld a,(method)
@@ -722,7 +762,9 @@ stallpolls: db 0
 handle: dw 0
 driver: dw 0
 port: dw 8080
-rootopt: dw empty
+rootopt: dw 0
+multi_drive: db 0
+drive_letters: ds 5,0
 netopt: dw 0
 readonly: db 0
 oldpage: db 0
@@ -737,7 +779,6 @@ recovery_count: db 0
 transport_fault: db 0
 readptr: dw 0
 available: dw 0
-empty: db 0
 env_net: db "NET",0
 env_ip: db "NET_IP",0
 adapters: dw tagrtl,dllrtl,tag509,dll509,tagwifi,dllesp,tagesp,dllesp,0
@@ -750,6 +791,7 @@ dll509: db "UNET509B.DLL",0
 dllesp: db "UNETESP.DLL",0
 banner: db "  http://",0
 msgroot: db "/  Root: ",0
+msgdrives: db "/  Drives: ",0
 msgrw: db "  Read/write",0
 msgro: db "  Read only",0
 quitmsg: db 13,10,"Esc / Ctrl+C to stop",13,10,0

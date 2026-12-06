@@ -6,10 +6,8 @@ header{background:#172630;color:#fff;border-bottom:3px solid #00b4f2}
 .bar svg{width:151px;height:auto}
 .bar span{border-left:1px solid #51606a;padding-left:20px;color:#ced8dd}
 .wrap{display:grid;grid-template-columns:220px minmax(0,1fr);gap:30px;padding:32px 0}
-.cap,th{font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:#617381}
-.device{margin:17px 0 28px}
-.sidefoot{border-top:1px solid #ccd4d8;margin-top:24px;padding-top:17px;font-size:12px;color:#536673}
-.device small,.queue small,.empty,.notice{color:#647480}
+th{font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:#617381}
+.queue small,.empty,.notice{color:#647480}
 .icon{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 button{font:inherit;border:0;background:transparent;color:inherit;cursor:pointer}
 input{font:inherit}
@@ -18,8 +16,9 @@ input{font:inherit}
 .tree.child{padding-left:29px}
 .tree.active{background:#d9edf4;color:#08566e;font-weight:700;box-shadow:inset 3px 0 #0788af}
 .tree:hover,.rn:hover{background:#e4f0f4}
-.crumbs{display:flex;gap:10px;color:#627583;font:13px ui-monospace,Menlo,monospace;min-height:20px}
+.crumbs{display:flex;flex-wrap:wrap;gap:10px;color:#627583;font:13px ui-monospace,Menlo,monospace;min-height:20px}
 .crumbs button{padding:0}
+.crumbs select{margin-left:auto;font:inherit}
 .crumbs b{color:#273844}
 .heading{display:flex;align-items:center;justify-content:space-between;gap:15px;margin:16px 0 21px}
 h1{font-size:38px;letter-spacing:-.05em;margin:0}
@@ -56,7 +55,7 @@ progress{accent-color:#086d90}
 .empty,.notice{font-size:13px}
 .ok{color:#1d7a44}
 .err{color:#9b2c2c}
-@media(max-width:840px){.wrap{grid-template-columns:155px minmax(0,1fr);gap:16px}.dl span{display:none}td,th{padding-inline:10px}.type{display:none}}
+@media(max-width:840px){.wrap{grid-template-columns:155px minmax(0,1fr);gap:16px}td,th{padding-inline:10px}.type{display:none}}
 @media(max-width:620px){.wrap{display:block;padding-top:15px}.sidebar{display:none}.bar{height:54px}.bar svg{width:106px}.bar span{font-size:12px;padding-left:10px}h1{font-size:28px}.upload{padding:9px;font-size:13px}.date{display:none}.toolbar{padding:8px}.search input{width:125px}}
 
 .file-actions{display:flex;justify-content:flex-end;gap:3px}

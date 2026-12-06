@@ -6,6 +6,44 @@ find:
     rst DSS
     ret
 
+serve_drives:
+    ld a,(resource)
+    dec a
+    jp nz,err_path
+    ld a,(method)
+    cp 'G'
+    ld hl,allow_list
+    jp nz,method_allowed
+    ld hl,(reqcursor)
+    ld a,h
+    or l
+    jp nz,err_stale
+    ld hl,jdrive_root
+    ld de,listing
+    call append
+    ld hl,drive_letters
+.entry:
+    ld a,(hl)
+    or a
+    jp z,end_list
+    push hl
+    ld hl,jname
+    call append
+    pop hl
+    ld a,(hl)
+    inc hl
+    push hl
+    call emit
+    ld hl,jdisk
+    call append
+    pop hl
+    ld a,(hl)
+    or a
+    jp z,end_list
+    ld a,','
+    call emit
+    jr .entry
+
 ; DSS owns the directory enumeration position. Reopen on continuation and
 ; skip exactly the number of eligible entries already returned.
 serve_list:
@@ -20,6 +58,10 @@ serve_list:
     ld a,(validcursor)
     or a
     jp z,err_stale
+    ld a,(root)
+    ld hl,cursor_drive
+    cp (hl)
+    jp nz,err_stale
     ld hl,(reqcursor)
     ld de,cursortext
     call samei
@@ -92,11 +134,7 @@ serve_list:
     cp E_FILE_NOT_FOUND
     jp nz,disk_error
     ld de,(outptr)
-    ld hl,jnext
-    call append
-    ld hl,jnull
-    call append
-    jr .finish
+    jr end_list
 .more:
     ld hl,(reqcursor)
     ld a,h
@@ -109,6 +147,8 @@ serve_list:
     add hl,bc
     jp c,err_io
     ld (cursoroffset),hl
+    ld a,(root)
+    ld (cursor_drive),a
     ld hl,diskpath
     ld de,cursorpath
     call copyz
@@ -136,7 +176,23 @@ serve_list:
     call append
     ld a,34
     call emit
-.finish:
+    jr finish_list
+end_list:
+    ld hl,jnext
+    call append
+    ld hl,jnull
+    call append
+finish_list:
+    ld a,(multi_drive)
+    or a
+    jr z,.end
+    ld hl,jdrives
+    call append
+    ld hl,drive_letters
+    call append
+    ld a,34
+    call emit
+.end:
     ld hl,jend
     call copyz
     ld hl,s200
@@ -923,6 +979,9 @@ jfile: db '","kind":"file","size":',0
 jtime: db ',"mtime":',0
 jsize: db '","size":',0
 jnext: db '],"next":',0
+jdrive_root: db '{"path":"/","writable":false,"entries":[',0
+jdisk: db ':","kind":"dir","size":null,"mtime":null}',0
+jdrives: db ',"drives":"',0
 jnull: db 'null',0
 jend: db '}',0
 octets: db "application/octet-stream",0
@@ -947,6 +1006,7 @@ backupname: db "WB0000.BAK",0
 serial: dd 0
 skip: dw 0
 validcursor: db 0
+cursor_drive: db 0
 cursoroffset: dw 0
 cursortext: ds 11,0
 nentries: db 0

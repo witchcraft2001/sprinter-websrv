@@ -40,17 +40,20 @@ function machine(args, jobs, options = {}) {
     io_read: () => 6, io_write: () => {}});
   const str = a => mem.toString('latin1', a, mem.indexOf(0, a));
   const setstr = (a, v) => {mem.write(v + '\0', a, 'latin1');};
-  const dirs = new Set(['C:\\BIN', 'D:\\PUB', 'D:\\PUB\\DIR']);
+  const dirs = new Set(['A:\\', 'B:\\', 'C:\\', 'C:\\BIN', 'C:\\PUB',
+    'D:\\', 'D:\\PUB', 'D:\\PUB\\DIR', 'F:\\']);
   const files = new Map([['C:\\BIN\\' + uiName, ui],
+    ['C:\\PUB\\F0', Buffer.from([246])],
     ...[...fs.readFileSync('build/ui.inc', 'utf8').matchAll(/gzname: db "(.*?)"/g)].map(m =>
       ['C:\\BIN\\' + m[1], fs.readFileSync(path.join('build',m[1]))]), ...Array.from({length: 65},
     (_, i) => ['D:\\PUB\\F' + i, Buffer.from([i])])]);
-  const fd = new Map(), replies = [], consoleLines = [];
+  const fd = new Map(), replies = [], consoleLines = [], chdirs = [];
   let cwd = 'C:\\BIN', search = [], pos = 0, offset = 0, packets = [], active;
   let pending = null, exit, ticks = 0, netCalls = 0, page = false, dll = false;
   let minSP = 65535, bodyWritten = 0, netInits = 0, channel = 1, sendError = 0;
   const rxErrors = new Map(Object.entries(options.rxErrors || {}).map(([job, code]) => [+job, code]));
-  const full = name => (/^.:/.test(name) ? name : cwd + '\\' + name).replace(/\\$/, '').toUpperCase();
+  const full = name => (/^.:/.test(name) ? name : cwd.replace(/\\$/, '') + '\\' + name)
+    .replace(/(.{3,})\\$/, '$1').toUpperCase();
   mem[0xf000] = args.length;
   mem.write(args, 0xf001, 'ascii');
   cpu.setState({...cpu.getState(), pc: exe.readUInt16LE(16), sp: 0xbff0, ix: 0xf000});
@@ -96,6 +99,7 @@ function machine(args, jobs, options = {}) {
           else dirs.delete(name());
           break;
         case 0x1d:
+          chdirs.push(name());
           if (!dirs.has(name()) || (pos === options.unavailableRootAt && name() === 'D:\\PUB')) err(4);
           else cwd = name();
           break;
@@ -117,7 +121,7 @@ function machine(args, jobs, options = {}) {
         case 0x21: s.b = Math.floor(ticks / 25) % 60; break;
         case 0x19:
           search = [...dirs, ...files.keys()].filter(n =>
-            str(hl) === '*.*' ? n.slice(0, n.lastIndexOf('\\')) === cwd : n === name());
+            str(hl) === '*.*' ? n !== cwd && n.slice(0, n.lastIndexOf('\\')) === cwd.replace(/\\$/, '') : n === name());
           found(); break;
         case 0x1a: found(); break;
         case 0x0b:
@@ -199,7 +203,7 @@ function machine(args, jobs, options = {}) {
   }
   assert.notEqual(exit, undefined, 'hung at ' + cpu.getState().pc.toString(16) + ' ' + consoleLines.join(''));
   assert.equal(fd.size, 0); assert.equal(cwd, 'C:\\BIN'); assert.ok(!page && !dll && !pending);
-  return {exit, files, replies, consoleLines, minSP, netCalls, netInits};
+  return {exit, files, replies, consoleLines, chdirs, minSP, netCalls, netInits};
 }
 const args = '-root D:\\PUB';
 const data = crypto.randomBytes(4 * 1024 * 1024 + 17);
@@ -384,3 +388,38 @@ assert.equal(dead.netInits, 4);
 assert.match(dead.consoleLines.join(''), /Server stopped: TCP recovery failed/);
 assert.deepEqual(dead.files.get('D:\\PUB\\RECOVER.BIN'), Buffer.from([42]));
 console.log('Relist after PUT survives temporary receive, send and disk failures; persistent driver failure is logged.');
+
+const content = Buffer.from([0x5a]);
+const across = machine('', [
+  listing(), request('GET', list('/D:/PUB')),
+  replies => request('GET', list('/C:/PUB') + '&cursor=' + decode(replies[1]).json().next),
+  replies => request('GET', list('/D:/PUB') + '&cursor=' + decode(replies[1]).json().next),
+  request('GET', url('/C:/PUB/F0')), request('GET', url('/D:/PUB/F0')),
+  request('GET', list('/A:')), request('GET', list('/B:')), request('GET', list('/E:')),
+  request('GET', list('/d:')), request('GET', list('/F:')),
+  upload('/F:/NEW.BIN', content),
+  marked('PATCH', url('/F:/NEW.BIN') + '&name=READY.BIN'),
+  request('GET', url('/F:/READY.BIN')), marked('DELETE', url('/F:/READY.BIN')),
+  marked('POST', '/api/dir?path=%2FF%3A%2FBOX'), marked('DELETE', '/api/dir?path=%2FF%3A%2FBOX'),
+  upload('/NEW.BIN', content), request('GET', '/'),
+]);
+const volumes = across.replies.map(decode);
+assert.deepEqual(volumes.map(r => r.status), [200, 200, 409, 200, 200, 200, 400, 400, 404, 200, 200,
+  201, 204, 200, 204, 204, 204, 400, 200]);
+assert.deepEqual(volumes[0].json(), {path: '/', writable: false, next: null, drives: 'CDF',
+  entries: ['C:', 'D:', 'F:'].map(name => ({name, kind: 'dir', size: null, mtime: null}))});
+assert.equal(volumes[1].json().drives, 'CDF');
+assert.deepEqual(volumes[4].body, Buffer.from([246]));
+assert.deepEqual(volumes[5].body, Buffer.from([0]));
+assert.deepEqual(volumes[11].json(), {path: '/F:/NEW.BIN', size: 1});
+assert.deepEqual(volumes[13].body, content);
+assert.deepEqual(volumes[18].body, ui);
+assert.ok(across.chdirs.every(dir => !/^[AB]:/.test(dir)));
+const fixed = machine(args, [listing(), request('GET', list('/C:')), upload('/F:/OUT.BIN', content)]);
+assert.deepEqual(fixed.replies.map(reply => decode(reply).status), [200, 400, 400]);
+assert.equal(decode(fixed.replies[0]).json().drives, undefined);
+assert.ok(!fixed.chdirs.includes('F:\\'));
+const readonlyVolumes = machine('-ro', [request('GET', list('/F:')), upload('/F:/NEW.BIN', content)]);
+assert.equal(decode(readonlyVolumes.replies[0]).json().writable, false);
+assert.equal(decode(readonlyVolumes.replies[1]).status, 403);
+console.log('Drive discovery, independent disk paths, fixed root, read-only mode and cross-drive cursor rejection passed.');

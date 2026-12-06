@@ -126,7 +126,59 @@ test('в таблицу и дерево попадают все каталоги
     assert.ok(E.b.innerHTML.includes('data-p="/' + name + '"'));
   }
   assert.equal(E.tt.textContent, 'Каталогов: 34 · Файлов: 0');
-  assert.equal(E.m.hidden, true);
+  assert.doesNotMatch(E.b.innerHTML, /Повторить/);
+});
+
+test('диски в навигации видны только в режиме выбора тома', async t => {
+  const api = await import('../src/js/api.js');
+  const nav = await import('../src/js/nav.js');
+  let changeHash;
+  const globals = { document: {}, location: {hash: '#/c%3a/GAMES'}, addEventListener: (_, fn) => { changeHash = fn; } };
+  for (const [key, value] of Object.entries(globals)) {
+    const old = globalThis[key];
+    globalThis[key] = value;
+    t.after(() => { globalThis[key] = old; });
+  }
+  for (const key of ['t', 'n', 'tt', 'c', 'b', 'f', 'g', 'p', 'd', 'nd', 'pl', 'ds', 'all', 'bulk', 'dels', 'count']) {
+    E[key] = { value: '', setAttribute() {}, querySelectorAll: () => [] };
+  }
+  let fixed = false;
+  const paths = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    const path = new URL(url, 'http://sprinter').searchParams.get('path');
+    paths.push(path);
+    const names = path === '/' && !fixed ? ['C:', 'F:'] : [path === '/F:' ? 'BACKUP' : 'DATA'];
+    return {ok: true, json: async () => ({path, writable: fixed || path !== '/', next: null,
+      entries: names.map(name => ({name, kind: 'dir'})), drives: fixed ? undefined : 'CF'})};
+  });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  api.initChannel({nav: nav.nav, job: () => null, drain: nav.drain});
+  nav.initNav();
+  await tick();
+  assert.deepEqual(paths, ['/C:/GAMES']);
+  assert.match(E.c.innerHTML, /<option selected>C:<\/option><option>F:<\/option>/);
+  assert.doesNotMatch(E.c.innerHTML, /<option>[ABDE]:/);
+  assert.equal(nav.uploadTarget(), '/C:/GAMES');
+
+  E.c.onchange({target: {value: 'F:'}});
+  changeHash();
+  await tick();
+  assert.equal(paths.at(-1), '/F:');
+  assert.equal(nav.uploadTarget(), '/F:');
+  assert.match(E.b.innerHTML, /data-p="\/F:\/BACKUP"/);
+
+  E.c.onchange({target: {value: ''}});
+  changeHash();
+  await tick();
+  assert.equal(nav.uploadTarget(), null);
+  assert.match(E.b.innerHTML, /data-p="\/C:"/);
+  assert.match(E.b.innerHTML, /data-p="\/F:"/);
+
+  fixed = true;
+  nav.refresh();
+  await tick();
+  assert.doesNotMatch(E.c.innerHTML, /<select/);
+  assert.equal(nav.uploadTarget(), '/');
 });
 
 test('совпавшее имя остаётся прежним до выбора перезаписи или переименования', async t => {

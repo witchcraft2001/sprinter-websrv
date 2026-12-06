@@ -12,7 +12,6 @@ queue.renderJobs();
 E.p.onclick = () => E.i.click();
 E.i.onchange = () => { queue.addFiles(E.i.files); E.i.value = ''; };
 E.r.onclick = () => nav.refresh();
-E.m.onclick = () => nav.loadMore();
 E.f.oninput = () => nav.rows();
 
 E.sh.onclick = e => {

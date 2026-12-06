@@ -38,5 +38,3 @@ export const join = (p, n) => (p === '/' ? '' : p) + '/' + n;
 
 // Важные смены состояния — в aria-live область
 export const say = t => { E.g.textContent = t; };
-
-export const title = p => p === '/' ? 'Корень' : p.split('/').pop();
